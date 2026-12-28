@@ -2,19 +2,69 @@
 
 [Обзор](../README.md) · [Первая установка](INSTALL.md) · [Обновление](DEVELOPMENT.md)
 
-## Добавить на панель управления
+## Установка через Marketplace
 
-1. Убедись, что выключатель добавлен в ESPHome и его сущности доступны.
-2. Скачай [tx-ultimate.js](https://github.com/BrainDeLook/tx-ultimate-esphome/releases/download/v17.0.0-rc.2/tx-ultimate.js) и положи в `/config/www/tx-ultimate.js`. Если папку www создаёшь впервые, перезапусти HA.
-3. Для библиотеки записей создай `/media/tx-ultimate` в локальном хранилище медиа HA. Сама панель и заводские звуки от этой папки не зависят.
-4. Включи расширенный режим в своём профиле HA. Открой «Настройки → Панели управления → ⋮ → Ресурсы» и добавь JavaScript-модуль `/local/tx-ultimate.js?v=17rc2`. Если ресурс уже есть, обнови его адрес. Два экземпляра модуля одновременно не загружай.
-5. Обнови страницу браузера. Выбери «Редактировать → Добавить карточку → Вручную» и вставь
+[![Открыть TX Ultimate Card в Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=BrainDeLook&repository=tx-ultimate-card&category=plugin)
+
+В [Home Assistant 2026.11 и новее](https://www.home-assistant.io/blog/2026/11/04/release-202611/) Marketplace уже встроен. Для установки нужны права администратора. Сначала добавь панель с [совместимой прошивкой](https://github.com/BrainDeLook/tx-ultimate-esphome) через интеграцию ESPHome. Штатная прошивка eWeLink не поддерживается.
+
+1. Нажми кнопку выше или открой **Настройки → Marketplace → Добавить по ссылке** и вставь адрес репозитория карточки.
+
+   ```text
+   https://github.com/BrainDeLook/tx-ultimate-card
+   ```
+
+2. Если потребуется тип, выбери **Панель управления / Dashboard**. Установи **TX Ultimate Card** и обнови страницу. Это пользовательский репозиторий, для первого добавления нужна ссылка.
+3. Открой панель управления → **Редактировать → Добавить карточку → Вручную** и вставь
 
 ```yaml
 type: custom:tx-ultimate-card
 ```
 
-По умолчанию для речи используется `tts.google_translate_ru_com`. Для другого сервиса добавь строку `voice: tts.my_voice` с именем своей сущности. При использовании облачного синтеза текста запрос уходит выбранному провайдеру. Извлечение сигналов при установке полностью локальное.
+## Обновление и переход с ручной установки
+
+**Если модуль уже был установлен вручную**, сохрани JSON через «Ещё → Резервная копия» и запиши адрес старого ресурса. После установки через Marketplace открой «Настройки → Панели управления → ⋮ → Ресурсы». Удали только старую ссылку `/local/...tx-ultimate...js`. Оставь один ресурс из Marketplace. Удалять карточку с панели управления не нужно.
+
+Marketplace подключает модуль автоматически. Если ресурсы управляются через YAML, добавь модуль один раз в список `lovelace.resources`.
+
+```yaml
+- url: /hacsfiles/tx-ultimate-card/tx-ultimate-card.js
+  type: module
+```
+
+При выходе новой версии открой **Настройки → Обновления → TX Ultimate Card**, подтверди обновление и перезагрузи страницу целиком. Версия видна в «Ещё → Состояние выключателя». Обновление карточки не меняет прошивку или настройки ESP32.
+
+<details>
+<summary>Home Assistant до 2026.11 с установленным HACS</summary>
+
+[Открой карточку в HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=BrainDeLook&repository=tx-ultimate-card&category=plugin) или добавь тот же адрес в «HACS → ⋮ → Пользовательские репозитории» с типом Dashboard. Нажми «Скачать». Если карточка уже установлена через HACS, при переходе на Marketplace повторно добавлять её не нужно.
+
+</details>
+
+<details>
+<summary>Перенос библиотек из ранней персональной сборки V17</summary>
+
+Только если у тебя раньше была папка `/media/tx-xxxxxx` и библиотека по короткому идентификатору, укажи шесть последних символов MAC нужного выключателя в кавычках. Пример для панели с окончанием AB1234
+
+```yaml
+type: custom:tx-ultimate-card
+legacy_panel: "ab1234"
+```
+
+Для выбранной панели карточка продолжит читать старые ключи библиотек, уведомления и медиафайлы. Остальные панели используют полный MAC. Для стандартного публичного выпуска RC2 этот параметр не нужен.
+
+</details>
+
+## Файлы и голос
+
+Для библиотеки звуков создай папку `/media/tx-ultimate` в локальном хранилище HA. Для речи по умолчанию используется `tts.google_translate_ru_com`. Можно указать другую службу строкой `voice: tts.my_voice` в настройках карточки.
+
+<details>
+<summary>Установка без Marketplace</summary>
+
+Скачай [последний JS-модуль](https://github.com/BrainDeLook/tx-ultimate-card/releases/latest/download/tx-ultimate-card.js) в `/config/www/tx-ultimate-card.js`, подключи ресурс `/local/tx-ultimate-card.js` как JavaScript-модуль и обнови страницу. При этом способе обновлять файл придётся вручную.
+
+</details>
 
 ## Первая настройка
 

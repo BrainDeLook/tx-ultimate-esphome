@@ -9,7 +9,9 @@
 ![ESPHome](https://img.shields.io/badge/ESPHome-ESP32-2563ad)
 ![Установщик](https://img.shields.io/badge/Windows-x64-334155)
 
-[**Скачать для Windows**](https://github.com/BrainDeLook/tx-ultimate-esphome/releases/download/v17.0.0-rc.2/TX-Ultimate-V17-RC2.exe) · [Инструкция по установке](docs/INSTALL.md) · [Карточка HA](docs/CARD.md) · [Все файлы выпуска](https://github.com/BrainDeLook/tx-ultimate-esphome/releases/tag/v17.0.0-rc.2)
+[![Открыть TX Ultimate Card в Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=BrainDeLook&repository=tx-ultimate-card&category=plugin)
+
+[**Скачать прошивальщик для Windows**](https://github.com/BrainDeLook/tx-ultimate-esphome/releases/download/v17.0.0-rc.2/TX-Ultimate-V17-RC2.exe) · [Инструкция по установке](docs/INSTALL.md) · [Карточка HA](docs/CARD.md) · [Все файлы выпуска](https://github.com/BrainDeLook/tx-ultimate-esphome/releases/tag/v17.0.0-rc.2)
 
 </div>
 
@@ -51,13 +53,25 @@ TX Ultimate превращает одноклавишный настенный �
 | Управление | Home Assistant, интеграция ESPHome, пользовательская карточка |
 | Другие модели | T5-2C, T5-3C, T5-4C и другие форматы корпуса не проверены и не поддерживаются |
 
+## Карточка в Marketplace
+
+[TX Ultimate Card](https://github.com/BrainDeLook/tx-ultimate-card) устанавливается и обновляется отдельно от прошивки. В Home Assistant 2026.11 и новее открой **Настройки → Marketplace → Добавить по ссылке** и вставь
+
+~~~text
+https://github.com/BrainDeLook/tx-ultimate-card
+~~~
+
+Выбери **TX Ultimate Card** и установи. Для нового экземпляра на панели управления добавь ручную карточку с типом `custom:tx-ultimate-card`. Для уже установленной вручную версии см. [переход без дублирования ресурсов](docs/CARD.md#обновление-и-переход-с-ручной-установки).
+
+Обновления интерфейса появятся в «Настройки → Обновления». Файл прошивки, реле и сохранённые профили при этом не меняются. Для Home Assistant до 2026.11 доступна [установка через HACS](docs/CARD.md).
+
 ## Первые шаги
 
 1. **Проверь модель.** Прочитай [инструкцию с распиновкой](docs/INSTALL.md) до подключения проводов. Для работы по USB лицевая плата должна быть физически отделена от силовой части и сети.
 2. **Скачай установщик.** В EXE уже есть прошивка и декодер. Выбери COM-порт и нажми «Сделать копию и установить V17».
 3. **Сохрани резервную копию.** Программа дважды прочитает 8 МБ, проверит файл и подготовит семь сигналов. Стирание начнётся только после отдельного подтверждения.
 4. **Подключи Wi-Fi и ESPHome.** Пароль точки доступа и ключ интеграции хранятся в созданном файле `panel.json`.
-5. **Добавь [карточку](docs/CARD.md).** Если карточка V17 уже установлена, обнови список панелей. Второй экземпляр карточки не нужен.
+5. **Добавь [карточку](docs/CARD.md).** Для следующего выключателя обнови список панелей в уже установленной карточке.
 
 ## Откуда берутся звуки
 
