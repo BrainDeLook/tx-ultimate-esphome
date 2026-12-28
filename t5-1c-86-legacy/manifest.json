@@ -1,0 +1,12 @@
+{
+  "name": "TX Ultimate T5-1C-86 Legacy",
+  "version": "16.2.0",
+  "builds": [{
+    "chipFamily": "ESP32",
+    "ota": {
+      "path": "",
+      "md5": "",
+      "summary": "Персональная сборка. Совместимых публичных обновлений пока нет."
+    }
+  }]
+}
