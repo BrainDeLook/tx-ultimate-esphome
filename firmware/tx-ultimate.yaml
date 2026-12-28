@@ -1,0 +1,792 @@
+external_components:
+  - source:
+      type: local
+      path: tx_components
+    components: [speaker, tx_identity]
+
+tx_identity:
+  wifi_id: panel_wifi
+  ota_id: panel_ota
+
+esphome:
+  name: tx-ultimate
+  name_add_mac_suffix: true
+  project:
+    name: braindelook.tx_ultimate
+    version: 17.0.0-rc.2
+  friendly_name: Sonoff TX Ultimate
+  compile_process_limit: 4
+  includes:
+    - panel.h
+    - panel_map.h
+    - ring.h
+    - clips.h
+    - scenes.h
+  on_boot:
+    - priority: 1000
+      then:
+        - lambda: id(panel_api).set_noise_psk(esphome::tx_identity::profile.noise);
+    - priority: -100
+      then:
+        - lambda: |-
+            tx_ring.prefs=id(daily);
+            id(daily_state).publish_state(tx_ring.schedule());
+            tx86::studio.setup();
+            id(studio_a).publish_state(tx86::studio.directory(0));
+            id(studio_b).publish_state(tx86::studio.directory(4));
+            id(studio_c).publish_state(tx86::studio.directory(8));
+            id(studio_d).publish_state(tx86::studio.directory(12));
+            tx86::clips.setup();
+            id(clip_info).publish_state(tx86::clips.status());
+            if (!id(ring_output).is_failed()) {
+              tx_ring.setup(*id(main_light), *id(backlight), *id(profile_off), *id(profile_on),
+                            *id(zone_color), *id(ring_output), id(saved_pixels),
+                            *id(edit_profile), *id(edit_area), *id(effect_off), *id(effect_on));
+            }
+            id(speech).make_call().set_command(media_player::MEDIA_PLAYER_COMMAND_TURN_ON).perform();
+            id(main_light).add_remote_values_callback([previous = id(main_light).remote_values.is_on()]() mutable {
+              const bool current = id(main_light).remote_values.is_on();
+              if (previous != current) id(play_transition).execute(current);
+              if (previous != current && !id(local_touch) && id(remote_beep).state)
+                id(beep).execute(id(main_light).remote_values.is_on(),0);
+              previous = current;
+            });
+
+esp32:
+  board: esp32dev
+  flash_size: 8MB
+  partitions: partitions.csv
+  framework:
+    type: esp-idf
+
+logger:
+network:
+  enable_high_performance: false
+api:
+  id: panel_api
+  reboot_timeout: 0s
+  encryption:
+    # Build placeholder only. Replaced in RAM before API setup.
+    key: !secret build_key
+  actions:
+    - action: tx_daily
+      variables:
+        enabled: int
+        start_min: int
+        end_min: int
+        dim: int
+        color: int
+        quiet: int
+        night_color: int
+        wake: int
+        level: int
+      then:
+        - lambda: |-
+            if(unsigned(enabled)>1||unsigned(start_min)>1439||unsigned(end_min)>1439||start_min==end_min||
+              unsigned(dim)>100||unsigned(color)>0xffffff||unsigned(quiet)>100||unsigned(night_color)>1||unsigned(wake)>1||unsigned(level)>100)return;
+            id(daily)={enabled,start_min,end_min,dim,color,quiet,night_color,wake,level};
+            tx_ring.prefs=id(daily);
+            auto t=id(wall_clock).now();
+            tx_ring.night=false;
+            tx_ring.clock_tick(t.is_valid()?int(t.hour)*60+t.minute:-1);
+            tx_ring.refresh_levels();
+            id(daily_state).publish_state(tx_ring.schedule());
+    - action: tx_notice
+      variables:
+        kind: int
+        color: int
+        seconds: int
+        scene: int
+        tone: int
+        buzz: bool
+      then:
+        - lambda: |-
+            if(unsigned(kind)>6||unsigned(color)>0xffffff||seconds<1||seconds>86400||unsigned(scene)>16||unsigned(tone)>7)return;
+            if(!kind && !tone && !buzz && id(beep).is_running()){
+              id(beep).stop();
+              id(amplifier).turn_off();
+              id(panel_speaker).stop();
+            }
+            tx_ring.notify(kind,color,seconds,scene);
+            if(buzz)id(vibrate).execute();
+            if(tone)id(beep).execute(false,tone);
+    - action: tx_read_clip
+      variables:
+        slot: int
+        page: int
+        token: int
+      then:
+        - lambda: id(clip_reply).publish_state(std::to_string(token)+":"+tx86::clips.export_page(slot,page));
+    - action: tx_silent_probe
+      then:
+        - lambda: |-
+            if (id(speech).is_muted() && id(speech).state == media_player::MEDIA_PLAYER_STATE_IDLE && !id(beep).is_running()) {
+              id(amplifier).turn_off();
+              id(panel_speaker).start();
+            }
+    - action: tx_scene
+      variables:
+        slot: int
+        token: int
+        page: int
+        payload: string
+      then:
+        - lambda: |-
+            auto reply=tx86::studio.request(slot,token,page,payload);
+            if(page==-1){
+              id(studio_a).publish_state(tx86::studio.directory(0));
+              id(studio_b).publish_state(tx86::studio.directory(4));
+              id(studio_c).publish_state(tx86::studio.directory(8));
+              id(studio_d).publish_state(tx86::studio.directory(12));
+            }
+            id(studio_reply).publish_state(reply);
+    - action: tx_clip
+      variables:
+        slot: int
+        token: int
+        pos: int
+        size_bytes: int
+        payload: string
+      then:
+        - lambda: |-
+            bool ok = tx86::clips.upload(slot, token, pos, size_bytes, payload);
+            id(clip_info).publish_state(tx86::clips.status(token, ok ? pos : -1));
+    - action: tx_paint
+      variables:
+        profile: int
+        pixels: string
+      then:
+        - lambda: |-
+            if (!tx_ring.paint(profile, pixels)) ESP_LOGW("ring", "Invalid pixel patch");
+ota:
+  - platform: esphome
+    id: panel_ota
+    encryption:
+wifi:
+  id: panel_wifi
+  reboot_timeout: 0s
+  ap:
+    password: "ProvisionBeforeBoot"
+    ap_timeout: 15s
+captive_portal:
+improv_serial:
+
+time:
+  - platform: homeassistant
+    id: wall_clock
+    timezone: Europe/Moscow
+sensor:
+  - platform: internal_temperature
+    id: chip_temp
+    internal: true
+    update_interval: 30s
+  - platform: wifi_signal
+    id: signal_db
+    internal: true
+    update_interval: 10s
+  - platform: uptime
+    id: up_seconds
+    internal: true
+    update_interval: 10s
+text_sensor:
+  - platform: template
+    name: TX Daily
+    id: daily_state
+    update_interval: never
+  - platform: template
+    name: TX Audio Reply
+    id: clip_reply
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    name: TX Health
+    entity_category: diagnostic
+    update_interval: 10s
+    lambda: |-
+      char buf[120];
+      snprintf(buf,sizeof(buf),"%.0f,%.0f,%.1f,%d,%u,%u,%d,%d,%d,%u",id(up_seconds).state,id(signal_db).state,id(chip_temp).state,
+        int(esp_reset_reason()),unsigned(esp_get_free_heap_size()),unsigned(esp_get_minimum_free_heap_size()),int(tx_ring.night),int(id(wall_clock).now().is_valid()),int(tx_ring.mode),tx_ring.mode?unsigned(tx_ring.span-std::min(tx_ring.span,uint32_t(millis()-tx_ring.since)))/1000:0);
+      return std::string(buf);
+  - platform: template
+    name: TX Heap
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: |-
+      char data[72];
+      snprintf(data,sizeof(data),"%u,%u,%u",unsigned(esp_get_free_heap_size()),
+        unsigned(esp_get_minimum_free_heap_size()),unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+      return std::string(data);
+  - platform: template
+    name: TX Studio A
+    id: studio_a
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    name: TX Studio B
+    id: studio_b
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    name: TX Studio C
+    id: studio_c
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    name: TX Studio D
+    id: studio_d
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    name: TX Studio Reply
+    id: studio_reply
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    name: TX Clip Info
+    id: clip_info
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    name: "TX Touch Stats"
+    entity_category: diagnostic
+    update_interval: 500ms
+    lambda: |-
+      static uint32_t last = UINT32_MAX;
+      if (last == tx_panel.frames) return {};
+      last = tx_panel.frames;
+      char buf[64];
+      snprintf(buf, sizeof(buf), "%u,%u,%u,%u", unsigned(last), unsigned(tx_panel.downs),
+               unsigned(tx_panel.actions), unsigned(tx_panel.blocked));
+      return std::string(buf);
+  - platform: template
+    name: "TX Map Off"
+    entity_category: diagnostic
+    update_interval: 250ms
+    lambda: return tx_ring.snapshot(0);
+  - platform: template
+    name: "TX Map On"
+    entity_category: diagnostic
+    update_interval: 250ms
+    lambda: return tx_ring.snapshot(1);
+
+switch:
+  - platform: gpio
+    id: panel_power
+    internal: true
+    pin:
+      number: GPIO5
+      inverted: true
+      ignore_strapping_warning: true
+    restore_mode: ALWAYS_ON
+  - platform: template
+    name: "Звук касания"
+    id: sound_enabled
+    icon: mdi:volume-medium
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    name: "Вибрация при касании"
+    id: vibration_enabled
+    icon: mdi:vibrate
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+  - platform: template
+    name: "Звук при управлении из HA"
+    id: remote_beep
+    icon: mdi:volume-source
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+globals:
+  - id: daily
+    type: 'std::array<int,9>'
+    initial_value: '{0,1380,420,15,16746564,20,1,0,70}'
+    restore_value: true
+    storage: flash
+  - id: local_touch
+    type: bool
+    initial_value: 'false'
+  - id: saved_pixels
+    type: 'std::array<uint64_t, 56>'
+    restore_value: true
+    storage: flash
+
+.color_control: &color_control
+  platform: rgb
+  red: color_sink
+  green: color_sink
+  blue: color_sink
+  gamma_correct: 1
+  default_transition_length: 0s
+
+.effect: &effect
+  platform: template
+  optimistic: true
+  restore_value: true
+  options: ["Постоянный", "Дыхание", "Вращение", "Радуга", "Пресет 1", "Пресет 2", "Пресет 3", "Пресет 4", "Пресет 5", "Пресет 6", "Пресет 7", "Пресет 8", "Пресет 9", "Пресет 10", "Пресет 11", "Пресет 12", "Пресет 13", "Пресет 14", "Пресет 15", "Пресет 16"]
+  icon: mdi:animation
+
+light:
+  - platform: binary
+    id: main_light
+    name: Свет
+    output: relay
+    restore_mode: RESTORE_DEFAULT_OFF
+  - platform: esp32_rmt_led_strip
+    id: ring_bus
+    output_id: ring_output
+    internal: true
+    pin: GPIO13
+    chipset: ws2812
+    channel_colors: GRB
+    num_leds: 28
+    use_psram: false
+    gamma_correct: 1
+    default_transition_length: 0s
+    restore_mode: ALWAYS_OFF
+
+  # Native RGB controls. The hardware has one writer in ring.h.
+  - <<: *color_control
+    id: backlight
+    name: "Подсветка"
+    icon: mdi:led-strip-variant
+    restore_mode: ALWAYS_OFF
+  - <<: *color_control
+    id: profile_off
+    name: "Подсветка при выключенном свете"
+    icon: mdi:lightbulb-off-outline
+    restore_mode: RESTORE_DEFAULT_ON
+    initial_state:
+      brightness: 25%
+      red: 15%
+      green: 55%
+      blue: 100%
+  - <<: *color_control
+    id: profile_on
+    name: "Подсветка при включённом свете"
+    icon: mdi:lightbulb-on-outline
+    restore_mode: RESTORE_DEFAULT_ON
+    initial_state:
+      brightness: 35%
+      red: 100%
+      green: 45%
+      blue: 10%
+  - <<: *color_control
+    id: zone_color
+    restore_mode: ALWAYS_OFF
+    name: "Цвет выбранной зоны"
+    icon: mdi:palette
+
+select:
+  - <<: *effect
+    id: tone_off
+    name: "TX Tone Off"
+    icon: mdi:music-note
+    options: ["Sonoff 1", "Sonoff 2 · Выключение", "Sonoff 3", "Sonoff 4 · Включение", "Sonoff 5", "Sonoff 6", "Sonoff 7", "Свой файл"]
+    initial_option: "Sonoff 2 · Выключение"
+  - <<: *effect
+    id: tone_on
+    name: "TX Tone On"
+    icon: mdi:music-note
+    options: ["Sonoff 1", "Sonoff 2 · Выключение", "Sonoff 3", "Sonoff 4 · Включение", "Sonoff 5", "Sonoff 6", "Sonoff 7", "Свой файл"]
+    initial_option: "Sonoff 4 · Включение"
+  - <<: *effect
+    id: transition_on
+    name: "TX Transition On"
+    options: ["Нет", "Пресет 1", "Пресет 2", "Пресет 3", "Пресет 4", "Пресет 5", "Пресет 6", "Пресет 7", "Пресет 8", "Пресет 9", "Пресет 10", "Пресет 11", "Пресет 12", "Пресет 13", "Пресет 14", "Пресет 15", "Пресет 16"]
+  - <<: *effect
+    id: transition_off
+    name: "TX Transition Off"
+    options: ["Нет", "Пресет 1", "Пресет 2", "Пресет 3", "Пресет 4", "Пресет 5", "Пресет 6", "Пресет 7", "Пресет 8", "Пресет 9", "Пресет 10", "Пресет 11", "Пресет 12", "Пресет 13", "Пресет 14", "Пресет 15", "Пресет 16"]
+  - <<: *effect
+    id: effect_off
+    name: "Эффект при выключенном свете"
+  - <<: *effect
+    id: effect_on
+    name: "Эффект при включённом свете"
+  - platform: template
+    id: edit_profile
+    name: "Профиль для настройки зон"
+    icon: mdi:lightbulb-group
+    optimistic: true
+    options: ["Свет выключен", "Свет включён"]
+  - platform: template
+    id: edit_area
+    name: "Зона подсветки"
+    icon: mdi:led-outline
+    optimistic: true
+    options:
+      - "Верх"
+      - "Справа"
+      - "Низ"
+      - "Слева"
+      - "LED 00 · справа"
+      - "LED 01 · справа"
+      - "LED 02 · справа"
+      - "LED 03 · справа"
+      - "LED 04 · справа"
+      - "LED 05 · справа"
+      - "LED 06 · низ"
+      - "LED 07 · низ"
+      - "LED 08 · низ"
+      - "LED 09 · низ"
+      - "LED 10 · низ"
+      - "LED 11 · низ"
+      - "LED 12 · низ"
+      - "LED 13 · слева"
+      - "LED 14 · слева"
+      - "LED 15 · слева"
+      - "LED 16 · слева"
+      - "LED 17 · слева"
+      - "LED 18 · слева"
+      - "LED 19 · слева"
+      - "LED 20 · верх"
+      - "LED 21 · верх"
+      - "LED 22 · верх"
+      - "LED 23 · верх"
+      - "LED 24 · верх"
+      - "LED 25 · верх"
+      - "LED 26 · верх"
+      - "LED 27 · справа"
+
+output:
+  - platform: template
+    type: float
+    id: color_sink
+    write_action: []
+  - platform: gpio
+    id: relay
+    pin: GPIO18
+  - platform: gpio
+    id: motor
+    pin: GPIO21
+  - platform: gpio
+    id: amplifier
+    pin: GPIO26
+
+i2s_audio:
+  - id: panel_i2s
+    i2s_bclk_pin:
+      number: GPIO2
+      ignore_strapping_warning: true
+    i2s_lrclk_pin: GPIO4
+
+speaker:
+  - platform: i2s_audio
+    id: panel_speaker
+    i2s_audio_id: panel_i2s
+    dac_type: external
+    i2s_dout_pin:
+      number: GPIO15
+      ignore_strapping_warning: true
+    i2s_comm_fmt: stand_msb
+    channel: mono
+    sample_rate: 16000
+    bits_per_sample: 16bit
+    buffer_duration: 100ms
+    timeout: 500ms
+
+media_player:
+  - platform: speaker
+    id: speech
+    name: "TX Speech"
+    buffer_size: 12288
+    volume_initial: 75%
+    announcement_pipeline:
+      speaker: panel_speaker
+      format: WAV
+      sample_rate: 16000
+      num_channels: 1
+    on_announcement:
+      - script.stop: beep
+      - lambda: |-
+          id(panel_speaker).set_mute_state(id(speech).is_muted());
+          id(panel_speaker).set_volume(tx_ring.volume(id(speech).volume*100.f)*.01f);
+          if (!id(speech).is_muted() && id(speech).volume > 0) id(amplifier).turn_on();
+          else id(amplifier).turn_off();
+    on_idle:
+      - lambda: if (!id(beep).is_running()) id(amplifier).turn_off();
+    on_unmute:
+      - lambda: if (id(speech).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING) id(amplifier).turn_on();
+    on_turn_off:
+      - lambda: if (!id(beep).is_running()) id(amplifier).turn_off();
+    on_mute:
+      - lambda: if (!id(beep).is_running()) id(amplifier).turn_off();
+
+number:
+  - platform: template
+    name: "TX Intensity On"
+    id: intensity_on
+    mode: slider
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 30
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+  - platform: template
+    name: "TX Fade On"
+    id: fade_on
+    mode: slider
+    min_value: 0
+    max_value: 5000
+    step: 50
+    initial_value: 500
+    unit_of_measurement: "ms"
+    optimistic: true
+    restore_value: true
+  - platform: template
+    name: "TX Hold On"
+    id: hold_on
+    mode: slider
+    min_value: 100
+    max_value: 15000
+    step: 100
+    initial_value: 1500
+    unit_of_measurement: "ms"
+    optimistic: true
+    restore_value: true
+  - platform: template
+    name: "TX Intensity Off"
+    id: intensity_off
+    mode: slider
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 30
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+  - platform: template
+    name: "TX Fade Off"
+    id: fade_off
+    mode: slider
+    min_value: 0
+    max_value: 5000
+    step: 50
+    initial_value: 500
+    unit_of_measurement: "ms"
+    optimistic: true
+    restore_value: true
+  - platform: template
+    name: "TX Hold Off"
+    id: hold_off
+    mode: slider
+    min_value: 100
+    max_value: 15000
+    step: 100
+    initial_value: 1500
+    unit_of_measurement: "ms"
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: speed_off
+    name: "TX Speed Off"
+    mode: slider
+    min_value: 10
+    max_value: 300
+    step: 5
+    initial_value: 100
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+  - platform: template
+    id: speed_on
+    name: "TX Speed On"
+    mode: slider
+    min_value: 10
+    max_value: 300
+    step: 5
+    initial_value: 100
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+  - platform: template
+    name: "Громкость сигнала"
+    id: beep_level
+    icon: mdi:volume-high
+    unit_of_measurement: "%"
+    mode: slider
+    min_value: 0
+    max_value: 100
+    step: 1
+    initial_value: 30
+    optimistic: true
+    restore_value: true
+  - platform: template
+    name: "Длительность вибрации"
+    id: vibration_ms
+    icon: mdi:timer-outline
+    unit_of_measurement: ms
+    mode: slider
+    min_value: 10
+    max_value: 120
+    step: 5
+    initial_value: 25
+    optimistic: true
+    restore_value: true
+
+button:
+  - platform: template
+    name: "TX Test Transition On"
+    on_press:
+      - lambda: id(play_transition).execute(true);
+  - platform: template
+    name: "TX Test Transition Off"
+    on_press:
+      - lambda: id(play_transition).execute(false);
+  - platform: template
+    name: "Проверить звук"
+    icon: mdi:volume-source
+    on_press:
+      - lambda: id(beep).execute(id(main_light).remote_values.is_on(),0);
+  - platform: template
+    name: TX Preview On
+    on_press:
+      - lambda: id(beep).execute(true,0);
+  - platform: template
+    name: TX Preview Off
+    on_press:
+      - lambda: id(beep).execute(false,0);
+  - platform: template
+    name: "Проверить вибрацию"
+    icon: mdi:vibrate
+    on_press:
+      - script.execute: vibrate
+
+  - platform: template
+    name: "Вернуть цвет профиля для зоны"
+    icon: mdi:restore
+    on_press:
+      - lambda: tx_ring.clear(false);
+  - platform: template
+    name: "Сбросить все зоны профиля"
+    icon: mdi:restore-alert
+    on_press:
+      - lambda: tx_ring.clear(true);
+
+script:
+  - id: play_transition
+    parameters:
+      lit: bool
+    then:
+      - lambda: |-
+          const unsigned choice=lit ? id(transition_on).active_index().value_or(0) : id(transition_off).active_index().value_or(0);
+          tx_ring.trigger(millis(), choice,
+            lit ? id(hold_on).state : id(hold_off).state,
+            lit ? id(fade_on).state : id(fade_off).state,
+            lit ? id(intensity_on).state : id(intensity_off).state);
+  - id: vibrate
+    mode: single
+    then:
+      - output.turn_on: motor
+      - delay: !lambda return static_cast<uint32_t>(id(vibration_ms).state);
+      - output.turn_off: motor
+      - delay: 60ms
+
+  - id: beep
+    parameters:
+      turning_on: bool
+      notice: int
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: return id(speech).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING;
+          then:
+            - script.stop: beep
+      - output.turn_off: amplifier
+      - if:
+          condition:
+            lambda: return tx_ring.volume(notice?(id(speech).is_muted()?0.f:id(speech).volume*100.f):id(beep_level).state) > 0;
+          then:
+            - lambda: |-
+                  id(panel_speaker).set_mute_state(false);
+                  id(panel_speaker).set_volume(1.f);
+                  id(panel_speaker).start();
+            - wait_until:
+                condition:
+                  lambda: return id(panel_speaker).is_running();
+                timeout: 350ms
+            - if:
+                condition:
+                  lambda: return id(panel_speaker).is_running();
+                then:
+                  - output.turn_on: amplifier
+                  - delay: 20ms
+                  - lambda: |-
+                      tx86::clips.begin(turning_on, notice ? notice-1 : turning_on ? id(tone_on).active_index().value_or(3) : id(tone_off).active_index().value_or(1));
+                  - wait_until:
+                      condition:
+                        lambda: return tx86::clips.pump(*id(panel_speaker), tx_ring.volume(notice?(id(speech).is_muted()?0.f:id(speech).volume*100.f):id(beep_level).state));
+                      timeout: 5800ms
+                  - wait_until:
+                      condition:
+                        lambda: return id(panel_speaker).is_played_out();
+                      timeout: 300ms
+                  - delay: 10ms
+                  - output.turn_off: amplifier
+                else:
+                  - logger.log:
+                      level: WARN
+                      format: "I2S did not start"
+
+uart:
+  id: panel_uart
+  tx_pin: GPIO19
+  rx_pin: GPIO22
+  baud_rate: 115200
+  # Wake as soon as the position byte arrives, even in a longer packet.
+  rx_full_threshold: 7
+  rx_timeout: 2
+  debug:
+    direction: RX
+    dummy_receiver: true
+    after:
+      bytes: 1
+    sequence:
+      - lambda: |-
+          for (uint8_t value : bytes) {
+            if (tx_panel.receive(value, millis())) {
+              tx_ring.wake(millis());
+              id(local_touch) = true;
+              id(main_light).toggle().perform();
+              id(local_touch) = false;
+              // Flush the scheduled binary-light output on the next pass
+              // without the normal loop sleep or a second GPIO writer.
+              App.wake_loop_threadsafe();
+              if (id(vibration_enabled).state) id(vibrate).execute();
+              if (id(sound_enabled).state) id(beep).execute(id(main_light).remote_values.is_on(),0);
+            }
+          }
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          auto t=id(wall_clock).now();
+          tx_ring.clock_tick(t.is_valid()?int(t.hour)*60+t.minute:-1);
+          static uint32_t last=0, stamp=0;
+          uint32_t now=millis(), pos=id(speech).tx_progress();
+          if(id(speech).state!=media_player::MEDIA_PLAYER_STATE_ANNOUNCING||last!=pos){
+            last=pos;stamp=now;
+          }else if(now-stamp>25000){
+            id(speech).make_call().set_command(media_player::MEDIA_PLAYER_COMMAND_STOP).perform();
+            id(amplifier).turn_off();
+            stamp=now;
+          }
+          if(id(speech).state==media_player::MEDIA_PLAYER_STATE_ANNOUNCING&&!id(speech).is_muted())
+            id(panel_speaker).set_volume(tx_ring.volume(id(speech).volume*100.f)*.01f);
+  - interval: 5ms
+    then:
+      - lambda: |-
+          tx_ring.render(millis(), id(main_light).remote_values.is_on() ? id(speed_on).state : id(speed_off).state);
+  - interval: 100ms
+    then:
+      - lambda: tx_panel.log_rx(millis());
+
+
+
+

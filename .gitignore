@@ -1,0 +1,17 @@
+**/.esphome/
+**/secrets.yaml
+*.bin
+*.sha256
+*.exe
+*.spec
+*.zip
+*.log
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+panel.json
+backup.*
+Sonoff-TX-Backups/
+
