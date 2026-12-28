@@ -13,7 +13,7 @@ esphome:
   name_add_mac_suffix: true
   project:
     name: braindelook.tx_ultimate
-    version: 17.0.0-rc.2
+    version: 17.0.0-rc.3
   friendly_name: Sonoff TX Ultimate
   compile_process_limit: 4
   includes:
@@ -158,7 +158,21 @@ api:
       then:
         - lambda: |-
             if (!tx_ring.paint(profile, pixels)) ESP_LOGW("ring", "Invalid pixel patch");
+http_request:
+  verify_ssl: true
+  follow_redirects: false
+  timeout: 15s
+
+update:
+  - platform: http_request
+    name: "Прошивка TX Ultimate"
+    id: firmware_update
+    source: https://raw.githubusercontent.com/BrainDeLook/tx-ultimate-esphome/ota/t5-1c-86-v2/manifest.json
+    update_interval: 6h
+    entity_category: config
+
 ota:
+  - platform: http_request
   - platform: esphome
     id: panel_ota
     encryption:

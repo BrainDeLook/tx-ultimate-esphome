@@ -66,7 +66,7 @@ class Installer:
         self.body=tk.Frame(root,bg="#101822",padx=24,pady=18)
         self.body.pack(fill="both",expand=True)
         self.label("SONOFF    /    T5-1C-86   •   8 МБ", "#62e4cd",11)
-        self.label("Установка V17 · RC2", "#ffffff",21)
+        self.label("Установка V17 · RC3", "#ffffff",21)
         self.label("1. Полностью отсоедини панель от силовой части и сети 230 В.\n2. Подключи UART 3,3 В. При подаче питания замкни BOOT на GND.\n3. Отпусти BOOT. Выбери порт и не двигай щуп до конца проверки.")
         self.ready=tk.BooleanVar()
         tk.Checkbutton(self.body,text="Это одноклавишная T5-1C-86 без подключения к сети 230 В",variable=self.ready,fg="white",bg="#101822",activebackground="#101822",activeforeground="white",selectcolor="#273747",anchor="w").pack(fill="x",pady=8)

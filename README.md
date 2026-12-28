@@ -4,14 +4,14 @@
 
 **Одно касание переключает свет. Всё остальное настраивается в Home Assistant.**
 
-![Версия](https://img.shields.io/badge/V17-RC2-eeb64b)
+![Версия](https://img.shields.io/badge/V17-RC3-eeb64b)
 ![Панель](https://img.shields.io/badge/SONOFF-T5--1C--86-147f82)
 ![ESPHome](https://img.shields.io/badge/ESPHome-ESP32-2563ad)
 ![Установщик](https://img.shields.io/badge/Windows-x64-334155)
 
 [![Открыть TX Ultimate Card в Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=BrainDeLook&repository=tx-ultimate-card&category=plugin)
 
-[**Скачать прошивальщик для Windows**](https://github.com/BrainDeLook/tx-ultimate-esphome/releases/download/v17.0.0-rc.2/TX-Ultimate-V17-RC2.exe) · [Инструкция по установке](docs/INSTALL.md) · [Карточка HA](docs/CARD.md) · [Все файлы выпуска](https://github.com/BrainDeLook/tx-ultimate-esphome/releases/tag/v17.0.0-rc.2)
+[**Скачать прошивальщик для Windows**](https://github.com/BrainDeLook/tx-ultimate-esphome/releases/download/v17.0.0-rc.3/TX-Ultimate-V17-RC3.exe) · [Инструкция по установке](docs/INSTALL.md) · [Карточка HA](docs/CARD.md) · [Все файлы выпуска](https://github.com/BrainDeLook/tx-ultimate-esphome/releases/tag/v17.0.0-rc.3)
 
 </div>
 
@@ -27,7 +27,7 @@ TX Ultimate превращает одноклавишный настенный �
 <p align="center"><em>Подсветка · Студия анимаций · Уведомления. Экраны карточки с демонстрационными данными.</em></p>
 
 > [!IMPORTANT]
-> **RC2 — предварительный выпуск.** Проверены сборка, извлечение семи звуков из заводской копии, подготовка образа, программный откат и интерфейс с двумя виртуальными панелями. Установка RC2 и обновление по Wi-Fi на реальном выключателе ещё не испытаны. Для первой установки нужен доступ к плате и USB–UART.
+> **RC3 — предварительный выпуск.** Проверены сборка, извлечение семи звуков из заводской копии, подготовка образа, программный откат и интерфейс с двумя виртуальными панелями. Установка RC3 и обновление по Wi-Fi на реальном выключателе ещё не испытаны. Для первой установки нужен доступ к плате и USB–UART.
 
 ## Что умеет панель
 
@@ -52,6 +52,12 @@ TX Ultimate превращает одноклавишный настенный �
 | Первая установка | Windows x64, USB–UART с логикой 3,3 В, стабильное питание 3,3 В |
 | Управление | Home Assistant, интеграция ESPHome, пользовательская карточка |
 | Другие модели | T5-2C, T5-3C, T5-4C и другие форматы корпуса не проверены и не поддерживаются |
+
+## Обновление прошивки из Home Assistant
+
+Начиная с V17 RC3 открой **Настройки → Обновления → Прошивка TX Ultimate** при наличии новой версии. Панель проверяет GitHub каждые 6 часов и скачивает образ по HTTPS только после команды на установку. Для этого ей нужен доступ к raw.githubusercontent.com. Открывать карточку или запускать компьютер не требуется.
+
+Для перехода с RC2 один раз [установи RC3 локально](docs/DEVELOPMENT.md). V16.1 и RC1 имеют несовместимую разметку. Канал включает предварительные выпуски для T5-1C-86, 8 МБ, разметка v2.
 
 ## Карточка в Marketplace
 
