@@ -37,18 +37,18 @@ python -m pip install -r requirements.txt
 ```powershell
 python -m unittest discover -s tests -v
 node --check card/tx-ultimate.js
-.\dist\TX-Ultimate-V17-RC3.exe --self-test
+.\dist\TX-Ultimate-V17.exe --self-test
 ```
 
 ## Обновление по сети
 
-**Только для уже установленной RC2 или RC3 и совместимой разметки.** Не применять к заводской прошивке, V16.1 и V17 RC1. Обновление пишет приложение в неактивный слот и не переносит разметку или звуки. Используй файл .ota.bin из доверенного совместимого выпуска, проверь контрольную сумму и сохрани копию параметров.
+**Только для уже установленной V17 начиная с RC2 и совместимой разметки.** Не применять к заводской прошивке, V16.x и V17 RC1. Обновление пишет приложение в неактивный слот и не переносит разметку или звуки. Используй файл .ota.bin из доверенного совместимого выпуска, проверь контрольную сумму и сохрани копию параметров.
 
 ```powershell
-python tools/ota.py C:\Private\panel.json dist\TX17-RC3.ota.bin
+python tools/ota.py C:\Private\panel.json dist\TX17.ota.bin
 ```
 
-Если mDNS недоступен, добавь `--host` с IP панели. Скрипт запросит имя устройства. В текущем выпуске OTA не испытано на физической панели. Для восстановления по USB держи под рукой заводскую копию.
+Если mDNS недоступен, добавь `--host` с IP панели. Скрипт запросит имя устройства. Для восстановления по USB держи под рукой заводскую копию.
 
 ## Компоненты и лицензии
 
@@ -66,7 +66,7 @@ python tools/ota.py C:\Private\panel.json dist\TX17-RC3.ota.bin
 
 ~~~powershell
 git worktree add -b ota ../ota origin/ota
-python tools/prepare_ota.py ../ota dist/TX17-RC3.ota.bin
+python tools/prepare_ota.py ../ota dist/TX17.ota.bin
 git -C ../ota log -2 --stat
 git -C ../ota push origin ota
 ~~~
