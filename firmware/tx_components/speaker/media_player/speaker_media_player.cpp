@@ -1,4 +1,5 @@
 #include "speaker_media_player.h"
+#include "../tx_level.h"
 
 #ifdef USE_ESP32
 
@@ -652,11 +653,11 @@ void SpeakerMediaPlayer::apply_speaker_volume_(float volume) {
                              : remap<float, float>(volume, 0.0f, 1.0f, this->volume_min_, this->volume_max_);
 
   if (this->media_speaker_ != nullptr) {
-    this->media_speaker_->set_volume(bounded_volume);
+    this->media_speaker_->set_volume(tx86::i2s_volume(bounded_volume));
   }
 
   if (this->announcement_speaker_ != nullptr) {
-    this->announcement_speaker_->set_volume(bounded_volume);
+    this->announcement_speaker_->set_volume(tx86::i2s_volume(bounded_volume));
   }
 }
 

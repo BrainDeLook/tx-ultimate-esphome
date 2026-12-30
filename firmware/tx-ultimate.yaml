@@ -13,11 +13,12 @@ esphome:
   name_add_mac_suffix: true
   project:
     name: braindelook.tx_ultimate
-    version: 17.0.0
+    version: 17.3.1
   friendly_name: Sonoff TX Ultimate
   compile_process_limit: 4
   includes:
     - panel.h
+    - haptics.h
     - panel_map.h
     - ring.h
     - clips.h
@@ -69,6 +70,11 @@ api:
     # Build placeholder only. Replaced in RAM before API setup.
     key: !secret build_key
   actions:
+    - action: tx_haptic
+      variables:
+        pattern: int
+      then:
+        - lambda: tx86::haptics.start(pattern, id(vibration_ms).state, millis(), *id(motor));
     - action: tx_daily
       variables:
         enabled: int
@@ -312,6 +318,56 @@ switch:
     optimistic: true
     restore_mode: RESTORE_DEFAULT_OFF
 
+  - platform: template
+    name: "Свайп влево"
+    id: swipe_left_enabled
+    icon: mdi:gesture-swipe-left
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+  - platform: template
+    name: "Свайп вправо"
+    id: swipe_right_enabled
+    icon: mdi:gesture-swipe-right
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+  - platform: template
+    name: "Касание без реле"
+    id: detached_touch
+    icon: mdi:gesture-tap
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+  - platform: template
+    name: "Двойное касание"
+    id: double_enabled
+    icon: mdi:gesture-double-tap
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+  - platform: template
+    name: "Удержание"
+    id: hold_enabled
+    icon: mdi:gesture-tap-hold
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+event:
+  - platform: template
+    name: "Дополнительные жесты"
+    id: extra_event
+    event_types: [double_tap, hold]
+    icon: mdi:gesture-double-tap
+  - platform: template
+    name: "Касание панели"
+    id: tap_event
+    event_types: [tap]
+    icon: mdi:gesture-tap
+  - platform: template
+    name: "Свайп панели"
+    id: swipe_event
+    event_types: [left, right]
+    icon: mdi:gesture-swipe-horizontal
+
 globals:
   - id: daily
     type: 'std::array<int,9>'
@@ -393,6 +449,36 @@ light:
     icon: mdi:palette
 
 select:
+  - <<: *effect
+    id: haptic_tap
+    name: "Вибрация · касание"
+    icon: mdi:vibrate
+    options: ["Выключена", "Стандартная", "Щелчок", "Двойной импульс", "Длинный импульс", "Нарастание", "Затухание", "Тройной импульс", "Сердцебиение", "Ступени", "Как в разделе Звук"]
+    initial_option: "Как в разделе Звук"
+  - <<: *effect
+    id: haptic_double
+    name: "Вибрация · двойное касание"
+    icon: mdi:vibrate
+    options: ["Выключена", "Стандартная", "Щелчок", "Двойной импульс", "Длинный импульс", "Нарастание", "Затухание", "Тройной импульс", "Сердцебиение", "Ступени"]
+    initial_option: "Выключена"
+  - <<: *effect
+    id: haptic_hold
+    name: "Вибрация · удержание"
+    icon: mdi:vibrate
+    options: ["Выключена", "Стандартная", "Щелчок", "Двойной импульс", "Длинный импульс", "Нарастание", "Затухание", "Тройной импульс", "Сердцебиение", "Ступени"]
+    initial_option: "Выключена"
+  - <<: *effect
+    id: haptic_left
+    name: "Вибрация · влево"
+    icon: mdi:vibrate
+    options: ["Выключена", "Стандартная", "Щелчок", "Двойной импульс", "Длинный импульс", "Нарастание", "Затухание", "Тройной импульс", "Сердцебиение", "Ступени"]
+    initial_option: "Выключена"
+  - <<: *effect
+    id: haptic_right
+    name: "Вибрация · вправо"
+    icon: mdi:vibrate
+    options: ["Выключена", "Стандартная", "Щелчок", "Двойной импульс", "Длинный импульс", "Нарастание", "Затухание", "Тройной импульс", "Сердцебиение", "Ступени"]
+    initial_option: "Выключена"
   - <<: *effect
     id: tone_off
     name: "TX Tone Off"
@@ -516,19 +602,47 @@ media_player:
       - script.stop: beep
       - lambda: |-
           id(panel_speaker).set_mute_state(id(speech).is_muted());
-          id(panel_speaker).set_volume(tx_ring.volume(id(speech).volume*100.f)*.01f);
+          id(panel_speaker).set_volume(tx86::i2s_volume(tx_ring.volume(id(speech).volume*100.f)*.01f));
           if (!id(speech).is_muted() && id(speech).volume > 0) id(amplifier).turn_on();
           else id(amplifier).turn_off();
     on_idle:
       - lambda: if (!id(beep).is_running()) id(amplifier).turn_off();
+    on_volume:
+      - lambda: |-
+          if (id(speech).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING) {
+            float level = tx_ring.volume(id(speech).volume*100.f)*.01f;
+            id(panel_speaker).set_volume(tx86::i2s_volume(level));
+            if (!id(speech).is_muted() && level > 0) id(amplifier).turn_on();
+            else id(amplifier).turn_off();
+          }
     on_unmute:
-      - lambda: if (id(speech).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING) id(amplifier).turn_on();
+      - lambda: if (id(speech).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING && tx_ring.volume(id(speech).volume*100.f)>0) id(amplifier).turn_on();
     on_turn_off:
       - lambda: if (!id(beep).is_running()) id(amplifier).turn_off();
     on_mute:
       - lambda: if (!id(beep).is_running()) id(amplifier).turn_off();
 
 number:
+  - platform: template
+    name: "Интервал двойного касания"
+    id: double_window
+    min_value: 200
+    max_value: 500
+    step: 50
+    initial_value: 300
+    optimistic: true
+    restore_value: true
+    unit_of_measurement: ms
+  - platform: template
+    name: "Порог удержания"
+    id: hold_duration
+    min_value: 400
+    max_value: 2000
+    step: 50
+    initial_value: 650
+    optimistic: true
+    restore_value: true
+    unit_of_measurement: ms
   - platform: template
     name: "TX Intensity On"
     id: intensity_on
@@ -682,6 +796,25 @@ button:
       - lambda: tx_ring.clear(true);
 
 script:
+  - id: handle_panel_touch
+    then:
+      - lambda: |-
+              tx_ring.wake(millis());
+              if (id(detached_touch).state) {
+                id(tap_event).trigger("tap");
+              } else {
+                id(local_touch) = true;
+                id(main_light).toggle().perform();
+                id(local_touch) = false;
+                App.wake_loop_threadsafe();
+              }
+              const auto pattern = id(detached_touch).state ? id(haptic_tap).active_index().value_or(10) : 10;
+              if (pattern == tx86::Haptics::count) {
+                if (id(vibration_enabled).state) id(vibrate).execute();
+              } else {
+                tx86::haptics.start(pattern, id(vibration_ms).state, millis(), *id(motor));
+              }
+              if (id(sound_enabled).state) id(beep).execute(id(main_light).remote_values.is_on(),0);
   - id: play_transition
     parameters:
       lit: bool
@@ -693,12 +826,21 @@ script:
             lit ? id(fade_on).state : id(fade_off).state,
             lit ? id(intensity_on).state : id(intensity_off).state);
   - id: vibrate
-    mode: single
     then:
-      - output.turn_on: motor
-      - delay: !lambda return static_cast<uint32_t>(id(vibration_ms).state);
-      - output.turn_off: motor
-      - delay: 60ms
+      - lambda: tx86::haptics.start(1, id(vibration_ms).state, millis(), *id(motor));
+
+  - id: gesture_feedback
+    parameters:
+      gesture: int
+    then:
+      - lambda: |-
+          const char *names[] = {"left", "right", "double_tap", "hold"};
+          const auto pattern = gesture == 0 ? id(haptic_left).active_index() :
+                               gesture == 1 ? id(haptic_right).active_index() :
+                               gesture == 2 ? id(haptic_double).active_index() : id(haptic_hold).active_index();
+          tx86::haptics.start(pattern.value_or(0), id(vibration_ms).state, millis(), *id(motor));
+          if (gesture < 2) id(swipe_event).trigger(names[gesture]);
+          else id(extra_event).trigger(names[gesture]);
 
   - id: beep
     parameters:
@@ -762,21 +904,28 @@ uart:
       bytes: 1
     sequence:
       - lambda: |-
+          tx_panel.configure(id(swipe_left_enabled).state, id(swipe_right_enabled).state,
+                             id(double_enabled).state, id(hold_enabled).state,
+                             id(double_window).state, id(hold_duration).state, id(detached_touch).state);
           for (uint8_t value : bytes) {
             if (tx_panel.receive(value, millis())) {
-              tx_ring.wake(millis());
-              id(local_touch) = true;
-              id(main_light).toggle().perform();
-              id(local_touch) = false;
-              // Flush the scheduled binary-light output on the next pass
-              // without the normal loop sleep or a second GPIO writer.
-              App.wake_loop_threadsafe();
-              if (id(vibration_enabled).state) id(vibrate).execute();
-              if (id(sound_enabled).state) id(beep).execute(id(main_light).remote_values.is_on(),0);
+              id(handle_panel_touch).execute();
+            } else if (tx_panel.extra != TxPanel::Extra::None) {
+              id(gesture_feedback).execute(tx_panel.extra == TxPanel::Extra::Double ? 2 : 3);
+            } else if (tx_panel.swipe != TxPanel::Swipe::None) {
+              id(gesture_feedback).execute(tx_panel.swipe == TxPanel::Swipe::Left ? 0 : 1);
             }
           }
 
 interval:
+  - interval: 20ms
+    then:
+      - lambda: |-
+          tx_panel.configure(id(swipe_left_enabled).state, id(swipe_right_enabled).state,
+                             id(double_enabled).state, id(hold_enabled).state,
+                             id(double_window).state, id(hold_duration).state, id(detached_touch).state);
+          if (tx_panel.poll(millis())) id(handle_panel_touch).execute();
+          else if (tx_panel.extra == TxPanel::Extra::Double) id(gesture_feedback).execute(2);
   - interval: 1s
     then:
       - lambda: |-
@@ -792,10 +941,11 @@ interval:
             stamp=now;
           }
           if(id(speech).state==media_player::MEDIA_PLAYER_STATE_ANNOUNCING&&!id(speech).is_muted())
-            id(panel_speaker).set_volume(tx_ring.volume(id(speech).volume*100.f)*.01f);
+            id(panel_speaker).set_volume(tx86::i2s_volume(tx_ring.volume(id(speech).volume*100.f)*.01f));
   - interval: 5ms
     then:
       - lambda: |-
+          tx86::haptics.tick(millis(), *id(motor));
           tx_ring.render(millis(), id(main_light).remote_values.is_on() ? id(speed_on).state : id(speed_off).state);
   - interval: 100ms
     then:

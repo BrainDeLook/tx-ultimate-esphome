@@ -1,5 +1,6 @@
 #pragma once
 #include "scenes.h"
+#include "esphome/components/speaker/tx_level.h"
 #include <esp_partition.h>
 #include <esp_crc.h>
 #include <nvs.h>
@@ -20,6 +21,7 @@ class Clips {
   int session{}, target=-1, next{}, total{};
   unsigned slot{}, bank{}, remaining{}, index{}, cursor{}, used{};
   int16_t pcm[800];
+  Leveler leveler;
   const esp_partition_t *sounds{};
   SoundIndex directory{};
   unsigned offset{};
@@ -99,6 +101,7 @@ class Clips {
     return Studio::encode(buf+off%block,std::min<size_t>(128,n-off%block));
   }
   void begin(unsigned s,unsigned choice){
+    leveler = Leveler{};
     slot=s;bank=meta[s]&1;remaining=meta[s]>>1;index=cursor=used=0;
     original=choice!=7 || !remaining;
     if(original){
@@ -123,7 +126,7 @@ class Clips {
         if(nvs_get_blob(db,key(slot,bank,index++).c_str(),pcm,&len)!=ESP_OK||len!=used)return true;
       }
       remaining-=used;
-      for(unsigned i=0;i<used/2;i++)pcm[i]=int16_t(lroundf(pcm[i]*(volume*.01f)));
+      leveler.process(pcm, used/2, amplitude(volume*.01f));
     }
     cursor+=speaker.play(reinterpret_cast<uint8_t*>(pcm)+cursor,used-cursor,0);
     return !remaining && cursor==used;

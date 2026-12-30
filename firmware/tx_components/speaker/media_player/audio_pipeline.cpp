@@ -1,5 +1,6 @@
 #include "audio_pipeline.h"
 #include "playback_start.h"
+#include "../tx_level.h"
 
 #ifdef USE_ESP32
 
@@ -9,6 +10,35 @@
 #include "esphome/core/log.h"
 
 namespace esphome::speaker {
+
+// Only the decoder writes through this sink. Keep partial I2S writes pending
+// so a retry never applies gain to the same PCM twice.
+class LevelledOutput final : public Speaker {
+ public:
+  explicit LevelledOutput(Speaker *out) : out_(out) {}
+  void start() override { out_->start(); }
+  void stop() override { pending_=0; out_->stop(); }
+  bool has_buffered_data() const override { return pending_ || out_->has_buffered_data(); }
+  size_t play(const uint8_t *data, size_t size) override { return play(data,size,0); }
+  size_t play(const uint8_t *data, size_t size, TickType_t wait) override {
+    if (!pending_) {
+      pending_=std::min(size,sizeof(samples_)) & ~size_t(1);
+      if (!pending_) return 0;
+      memcpy(samples_,data,pending_);
+      leveler_.process(samples_,pending_/2);
+      cursor_=0;
+    }
+    const size_t sent=out_->play(reinterpret_cast<const uint8_t *>(samples_)+cursor_,std::min(size,pending_),wait);
+    cursor_+=sent;
+    pending_-=sent;
+    return sent;
+  }
+ private:
+  Speaker *out_;
+  tx86::Leveler leveler_;
+  int16_t samples_[tx86::Leveler::window];
+  size_t pending_{0},cursor_{0};
+};
 
 static const uint32_t INITIAL_BUFFER_MS = 1000;  // Start playback after buffering this duration of the file
 
@@ -411,6 +441,7 @@ void AudioPipeline::decode_task(void *params) {
       InfoErrorEvent event;
       event.source = InfoErrorSource::DECODER;
 
+      auto output = make_unique<LevelledOutput>(this_pipeline->speaker_);
       std::unique_ptr<audio::AudioDecoder> decoder =
           make_unique<audio::AudioDecoder>(this_pipeline->transfer_buffer_size_, this_pipeline->transfer_buffer_size_);
 
@@ -494,7 +525,7 @@ void AudioPipeline::decode_task(void *params) {
           } else {
             // Send audio directly to the speaker
             this_pipeline->speaker_->set_audio_stream_info(this_pipeline->current_audio_stream_info_);
-            decoder->add_sink(this_pipeline->speaker_);
+            decoder->add_sink(output.get());
           }
 
           initial_bytes_to_buffer = std::min(this_pipeline->current_audio_stream_info_.ms_to_bytes(INITIAL_BUFFER_MS),

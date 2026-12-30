@@ -16,11 +16,50 @@ class TxPanel {
     overflow_ = false;
   }
 #endif
+  enum class Swipe : uint8_t { None, Left, Right };
+  Swipe swipe{Swipe::None};
+  enum class Extra : uint8_t { None, Double, Hold };
+  Extra extra{Extra::None};
+  void set_swipes(bool left, bool right) { configure(left,right,false,false,300,650,false); }
+  void configure(bool left,bool right,bool twice,bool hold,uint32_t window,uint32_t duration,bool detached) {
+    const unsigned mask = (left ? 1 : 0) | (right ? 2 : 0) | (twice ? 4 : 0) | (hold ? 8 : 0);
+    if (mask==mask_ && window==window_ && duration==duration_ && detached==detached_) return;
+    mask_=mask;
+    window_=window;
+    duration_=duration;
+    detached_=detached;
+    waiting_=pending_=false;
+    phase_=Phase::Idle;
+    swipe=Swipe::None;
+    extra=Extra::None;
+  }
+  bool poll(uint32_t now) {
+    extra=Extra::None;
+    swipe=Swipe::None;
+    if (waiting_ && (!pending_ || last_event_-first_up_ > window_) && now-first_up_ >= window_) {
+      waiting_=false;
+      ++actions;
+      return true;
+    }
+    if (!pending_) return false;
+    if (mask_ & 8) {
+      // A missed UP looks just like a held finger. Never fire a hold on timeout.
+      if (now-last_event_ >= 6000) pending_=false;
+      return false;
+    }
+    if (now-last_event_ < 300) return false;
+    pending_=false;
+    if (!tap(last_event_)) return false;
+    ++actions;
+    return true;
+  }
   bool receive(uint8_t value, uint32_t now) {
 #ifdef ESP_LOGD
     if (raw_size_ < sizeof(raw_)) raw_[raw_size_++] = value;
     else overflow_ = true;
 #endif
+    swipe = Swipe::None;
+    extra = Extra::None;
     static constexpr uint8_t header[] = {0xaa, 0x55, 1, 2};
     if (now - last_byte_ > 40) used_ = 0;
     last_byte_ = now;
@@ -43,7 +82,7 @@ class TxPanel {
     ++frames;
     if (len == 2 && code == 0 && pos <= 12) {
       ++downs;
-      if (!toggle) ++blocked;
+      if (!toggle && !pending_) ++blocked;
     }
     if (toggle) ++actions;
 #ifdef ESP_LOGD
@@ -54,6 +93,18 @@ class TxPanel {
 
  private:
   enum class Phase { Idle, Pressed, Gesture, Released };
+  bool tap(uint32_t when) {
+    if (!(mask_ & 4)) return true;
+    const bool flush=waiting_;
+    if (waiting_ && when-first_up_ <= window_) {
+      waiting_=false;
+      extra=Extra::Double;
+      return false;
+    }
+    first_up_=when;
+    waiting_=true;
+    return flush;
+  }
   bool handle(uint8_t len, uint8_t code, uint8_t pos, uint32_t now) {
     const bool down = len == 2 && code == 0 && pos <= 12;
     const bool drag = len == 2 && code > 0 && code <= 10 && pos <= 10;
@@ -64,7 +115,46 @@ class TxPanel {
 
     const auto previous = phase_;
     const uint32_t gap = now - last_event_;
+    if (mask_ && down && previous==Phase::Pressed && gap<120) return false;
     last_event_ = now;
+    if (mask_) {
+      // The controller sends DOWN before direction. A missing UP must not
+      // disable a tap, and a late gesture must never perform a second action.
+      if (down) {
+        const bool previous_tap = pending_ && !(mask_ & 8) && tap(now-gap);
+        phase_ = Phase::Pressed;
+        pending_ = true;
+        return previous_tap;
+      }
+      const bool was_pending = pending_;
+      pending_ = false;
+      if (previous == Phase::Pressed && !was_pending) {
+        phase_ = release ? Phase::Released : Phase::Gesture;
+        return false;
+      }
+      if (was_pending && release && (mask_ & 8) && gap >= duration_) {
+        phase_=Phase::Released;
+        if (gap < 6000) extra=Extra::Hold;
+        return false;
+      }
+      const uint32_t when=was_pending && waiting_ ? now-gap : now;
+      if (swipe) {
+        phase_ = Phase::Gesture;
+        if (previous == Phase::Gesture && gap < 120) return false;
+        const bool left = code == 13;
+        if (!(mask_ & (left ? 1 : 2))) return tap(when);
+        this->swipe = left ? Swipe::Left : Swipe::Right;
+        return false;
+      }
+      if (release) {
+        phase_ = Phase::Released;
+        return (was_pending || previous == Phase::Idle ||
+               (previous == Phase::Released && gap >= 105) ||
+               (previous == Phase::Gesture && code <= 10 && gap > 5500)) && tap(when);
+      }
+      phase_ = Phase::Gesture;
+      return (was_pending || previous == Phase::Idle || gap >= 90) && tap(when);
+    }
     if (down) {
       phase_ = Phase::Pressed;
       // Some gestures have no UP. In the first trace a fresh DOWN after a
@@ -89,6 +179,10 @@ class TxPanel {
   uint8_t raw_size_{0};
   bool overflow_{false};
 #endif
+  uint32_t first_up_{0}, window_{300}, duration_{650};
+  bool waiting_{false}, detached_{false};
+  unsigned mask_{0};
+  bool pending_{false};
   Phase phase_{Phase::Idle};
   uint8_t frame_[7]{};
   uint8_t used_{0};
