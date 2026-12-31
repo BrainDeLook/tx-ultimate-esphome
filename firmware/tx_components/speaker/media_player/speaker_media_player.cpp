@@ -154,6 +154,7 @@ void SpeakerMediaPlayer::watch_media_commands_() {
       if (media_command.file.has_value()) {
         playlist_item.file = media_command.file;
       }
+      playlist_item.tx_gain = media_command.tx_gain;
       playlist_item.is_announcement = media_command.is_announcement;
 
       if (this->single_pipeline_() || (media_command.announce.has_value() && media_command.announce.value())) {
@@ -164,6 +165,8 @@ void SpeakerMediaPlayer::watch_media_commands_() {
                                                       this->announcement_pipeline_state_ != AudioPipelineState::STOPPED,
                                                   this->volume, this->speaker_volume_applier_());
           // Ensure the loaded next item doesn't start playing, clear the queue, start the file, and unpause
+          this->tx_gain_=playlist_item.tx_gain;
+          this->volume_trigger_.trigger(this->volume);
           this->cancel_timeout(NEXT_ANNOUNCEMENT_TIMEOUT_ID);
           this->announcement_playlist_.clear();
           this->announcement_item_failed_ = false;
@@ -409,6 +412,8 @@ void SpeakerMediaPlayer::loop() {
       if (!this->announcement_playlist_.empty()) {
         // Start the next announcement file
         PlaylistItem playlist_item = this->announcement_playlist_.front();
+        this->tx_gain_=playlist_item.tx_gain;
+        this->volume_trigger_.trigger(this->volume);
         this->announcement_volume_.item_started(playlist_item.is_announcement,
                                                 this->media_pipeline_state_ == AudioPipelineState::PLAYING,
                                                 this->volume, this->speaker_volume_applier_());
@@ -490,6 +495,7 @@ void SpeakerMediaPlayer::loop() {
   }
 
   if (this->announcement_pipeline_state_ == AudioPipelineState::STOPPED && this->announcement_playlist_.empty()) {
+    this->tx_gain_=-1.f;
     this->announcement_volume_.playlist_finished(this->volume, this->speaker_volume_applier_());
   } else if (this->media_pipeline_state_ == AudioPipelineState::PLAYING) {
     this->announcement_volume_.end(this->volume, this->speaker_volume_applier_());
@@ -528,6 +534,16 @@ void SpeakerMediaPlayer::play_file(const audio::AudioFile *media_file, bool anno
   media_command.announce = this->single_pipeline_() || announcement;
   media_command.enqueue = enqueue;
   xQueueSend(this->media_control_command_queue_, &media_command, portMAX_DELAY);
+}
+
+void SpeakerMediaPlayer::tx_play(const std::string &url, float gain) {
+  if (!is_ready() || is_muted() || !(gain > 0.f && gain <= 1.f)) return;
+  MediaCallCommand command;
+  command.url=new std::string(url);
+  command.announce=true;
+  command.is_announcement=true;
+  command.tx_gain=gain;
+  if (xQueueSend(media_control_command_queue_, &command, 0) != pdTRUE) delete *command.url;
 }
 
 void SpeakerMediaPlayer::control(const media_player::MediaPlayerCall &call) {
@@ -635,7 +651,7 @@ void SpeakerMediaPlayer::set_mute_state_(bool mute_state) {
 void SpeakerMediaPlayer::set_volume_(float volume, bool publish) {
   // A volume change made while an announcement uses the announcement volume applies right away
   this->announcement_volume_.cancel();
-  this->apply_speaker_volume_(volume);
+  if (tx_gain_ < 0.f) this->apply_speaker_volume_(volume);
 
   if (publish) {
     this->volume = volume;

@@ -108,6 +108,7 @@ class Ring {
 
   using Prefs=std::array<int,9>;
   Prefs prefs{0,1380,420,15,0xff8844,20,1,0,70};
+  uint32_t night_mask=0x0FFFFFFFu;
   bool night=false;
   unsigned mode=0, tint=0, preset=0;
   uint32_t since=0, span=0, wake_at=0;
@@ -128,8 +129,12 @@ class Ring {
     mode=kind;tint=rgb;span=seconds*1000u;since=millis();preset=scene;
     transition_.choice=0;dirty_=true;
   }
-  void trigger(uint32_t stamp, unsigned choice, unsigned hold, unsigned fade, unsigned level) {
-    transition_ = {stamp,choice,hold,fade,studio.gamma[(level*255+50)/100]/255.f};
+  // An HA automation may switch the relay in response to the gesture.
+  bool gesture_active(uint32_t stamp) const {
+    return transition_.gesture && transition_.choice && stamp-transition_.start < transition_.hold+transition_.fade;
+  }
+  void trigger(uint32_t stamp, unsigned choice, unsigned hold, unsigned fade, unsigned level, bool gesture=false) {
+    transition_ = {stamp,choice,hold,fade,studio.gamma[(level*255+50)/100]/255.f,gesture};
     dirty_ = true;
   }
 
@@ -164,7 +169,10 @@ class Ring {
         tr.choice=0;
         dirty_=true; // Repaint even when returning to a static or dark profile.
       } else {
-        overlay=studio.sample(slot,uint64_t(elapsed)*period/total,1);
+        // Studio loops the preset. Keep its tempo while only the mix fades.
+        const uint64_t position = uint64_t(elapsed) * period / tr.hold;
+        overlay=studio.sample(slot,position,1);
+        if (overlay.a) waking=false;  // The touch highlight must not cover the transition.
         if (elapsed>tr.hold) {
           const float t=float(elapsed-tr.hold)/tr.fade;
           weight=1.f-t*t*(3.f-2.f*t);
@@ -178,6 +186,7 @@ class Ring {
     float alpha=mode?std::min(1.f,std::min(age/120.f,(span-age)/350.f)):0.f;
     float pulse=mode==2?.55f-.45f*cosf(age*.00418879f):mode==3?.55f-.45f*cosf(age*.010472f):1.f;
     const float night_level=studio.gamma[(prefs[3]*255+50)/100]/255.f;
+    const bool lamp=night && prefs[6] && !bank && master.on;
     const float level=night?night_level:1.f;
     const float gain=studio.gamma[(prefs[8]*255+50)/100]/255.f;
     if (dirty_) {
@@ -215,7 +224,7 @@ class Ring {
           v = energy_[i] * wave * wave;
         }
         const int shiftc=16-8*c;
-        if(night && prefs[6] && !bank && master.on)v=studio.gamma[(prefs[4]>>shiftc)&255];
+        if(lamp) v=(night_mask & (1u<<i)) ? studio.gamma[(prefs[4]>>shiftc)&255] : 0.f;
         if (!mode && overlay.a) {
           const float x=studio.gamma[overlay.a->rgb[i][c]], y=studio.gamma[overlay.b->rgb[i][c]];
           const float top=(x+(y-x)*overlay.t)*transition_.gain;
@@ -230,7 +239,7 @@ class Ring {
             top=x+(y-x)*overlay.t;
           }
           v+=(top*gain-v)*alpha;
-        }else if(waking && master.on){
+        }else if(waking && master.on && (!lamp || (night_mask & (1u<<i)))){
           v+=std::max(0.f,studio.gamma[c==0?255:c==1?186:112]*.6f-v)*boost;
         }
         v*=level;
@@ -285,6 +294,7 @@ class Ring {
     uint32_t start;
     unsigned choice,hold,fade;
     float gain;
+    bool gesture;
   } transition_{};
   Light *relay_{}, *live_{}, *base_[2]{}, *editor_{};
   Selector *profile_{}, *area_{}, *effect_[2]{};

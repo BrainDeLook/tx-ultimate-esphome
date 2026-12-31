@@ -29,6 +29,7 @@ struct MediaCallCommand {
   optional<float> volume;
   optional<bool> announce;
   // The caller asked for an announcement; `announce` is also forced on in single-pipeline mode
+  float tx_gain{-1.f};
   bool is_announcement{false};
   optional<std::string *> url;  // Must be manually deleted after receiving this struct from a queue
   optional<const audio::AudioFile *> file;
@@ -38,6 +39,7 @@ struct MediaCallCommand {
 struct PlaylistItem {
   optional<std::string> url;
   optional<const audio::AudioFile *> file;
+  float tx_gain{-1.f};
   bool is_announcement{false};
 };
 
@@ -54,6 +56,8 @@ class SpeakerMediaPlayer final : public Component,
 #endif
 {
  public:
+  float tx_level() const { return tx_gain_ < 0.f ? volume : tx_gain_; }
+  void tx_play(const std::string &url, float gain);
   uint32_t tx_progress() {return announcement_pipeline_ ? announcement_pipeline_->get_playback_ms() : 0;}
   float get_setup_priority() const override { return esphome::setup_priority::PROCESSOR; }
   void setup() override;
@@ -175,6 +179,7 @@ class SpeakerMediaPlayer final : public Component,
   // The initial volume used by Setup when no previous volume was saved
   float volume_initial_;
 
+  float tx_gain_{-1.f};
   float volume_max_;
   float volume_min_;
 
@@ -186,6 +191,26 @@ class SpeakerMediaPlayer final : public Component,
   Trigger<> mute_trigger_;
   Trigger<> unmute_trigger_;
   Trigger<float> volume_trigger_;
+};
+
+// Routes HA notification URLs to the existing decoder. Never writes the main volume.
+class NoticePlayer final : public media_player::MediaPlayer {
+ public:
+  explicit NoticePlayer(SpeakerMediaPlayer *source) : source_(source) {
+    state=media_player::MEDIA_PLAYER_STATE_IDLE;
+  }
+  media_player::MediaPlayerTraits get_traits() override {
+    auto traits=source_->get_traits();
+    traits.set_supports_turn_off_on(false);
+    return traits;
+  }
+  void set_level(float level) { volume=level; publish_state(); }
+ protected:
+  void control(const media_player::MediaPlayerCall &call) override {
+    if(call.get_volume().has_value()) set_level(*call.get_volume());
+    if(call.get_media_url().has_value()) source_->tx_play(*call.get_media_url(),volume);
+  }
+  SpeakerMediaPlayer *source_;
 };
 
 }  // namespace esphome::speaker

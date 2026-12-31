@@ -13,7 +13,7 @@ esphome:
   name_add_mac_suffix: true
   project:
     name: braindelook.tx_ultimate
-    version: 17.3.1
+    version: 17.4.0
   friendly_name: Sonoff TX Ultimate
   compile_process_limit: 4
   includes:
@@ -30,6 +30,8 @@ esphome:
     - priority: -100
       then:
         - lambda: |-
+            tx_ring.night_mask=id(night_leds);
+            id(night_leds_state).publish_state(std::to_string(tx_ring.night_mask));
             tx_ring.prefs=id(daily);
             id(daily_state).publish_state(tx_ring.schedule());
             tx86::studio.setup();
@@ -39,6 +41,7 @@ esphome:
             id(studio_d).publish_state(tx86::studio.directory(12));
             tx86::clips.setup();
             id(clip_info).publish_state(tx86::clips.status());
+            id(gesture_clips).publish_state(tx86::clips.gesture_status());
             if (!id(ring_output).is_failed()) {
               tx_ring.setup(*id(main_light), *id(backlight), *id(profile_off), *id(profile_on),
                             *id(zone_color), *id(ring_output), id(saved_pixels),
@@ -47,9 +50,9 @@ esphome:
             id(speech).make_call().set_command(media_player::MEDIA_PLAYER_COMMAND_TURN_ON).perform();
             id(main_light).add_remote_values_callback([previous = id(main_light).remote_values.is_on()]() mutable {
               const bool current = id(main_light).remote_values.is_on();
-              if (previous != current) id(play_transition).execute(current);
+              if (previous != current && (id(local_touch) || !tx_ring.gesture_active(millis()))) id(play_transition).execute(current);
               if (previous != current && !id(local_touch) && id(remote_beep).state)
-                id(beep).execute(id(main_light).remote_values.is_on(),0);
+                id(beep).execute(id(main_light).remote_values.is_on(),0,0,0,0);
               previous = current;
             });
 
@@ -70,11 +73,58 @@ api:
     # Build placeholder only. Replaced in RAM before API setup.
     key: !secret build_key
   actions:
+    - action: tx_preview_animation
+      variables:
+        slot: int
+      then:
+        - lambda: id(gesture_animation).execute(slot);
+    - action: tx_preview_gesture
+      variables:
+        slot: int
+      then:
+        - lambda: id(gesture_audio).execute(slot);
+    - action: tx_notice_sound
+      variables:
+        tone: int
+        level: int
+      then:
+        - lambda: |-
+            if (unsigned(tone)>7 || unsigned(level)>100) return;
+            if (tone) id(beep).execute(false,tone,0,0,float(level));
+            else id(notice_audio).set_level(level*.01f);
+    - action: tx_preview_transition
+      variables:
+        lit: bool
+      then:
+        - lambda: |-
+            id(play_transition).execute(lit);
+            id(relay_pulse).execute(lit);
+            id(beep).execute(lit,0,0,0,0);
+    - action: tx_preview_relay_pulse
+      variables:
+        lit: bool
+      then:
+        - lambda: id(relay_pulse).execute(lit);
+    - action: tx_haptic_pwm
+      variables:
+        pattern: int
+        strength: int
+      then:
+        - lambda: tx86::haptics.start(pattern, id(vibration_ms).state, strength, millis(), *id(motor));
     - action: tx_haptic
       variables:
         pattern: int
       then:
-        - lambda: tx86::haptics.start(pattern, id(vibration_ms).state, millis(), *id(motor));
+        - lambda: tx86::haptics.start(pattern, id(vibration_ms).state, id(power_relay).state, millis(), *id(motor));
+    - action: tx_night_leds
+      variables:
+        mask: int
+      then:
+        - lambda: |-
+            if (unsigned(mask)>0x0FFFFFFFu) return;
+            id(night_leds)=tx_ring.night_mask=mask;
+            tx_ring.refresh_levels();
+            id(night_leds_state).publish_state(std::to_string(mask));
     - action: tx_daily
       variables:
         enabled: int
@@ -114,8 +164,8 @@ api:
               id(panel_speaker).stop();
             }
             tx_ring.notify(kind,color,seconds,scene);
-            if(buzz)id(vibrate).execute();
-            if(tone)id(beep).execute(false,tone);
+            if(buzz) tx86::haptics.start(1, id(vibration_ms).state, id(power_notice).state, millis(), *id(motor));
+            if(tone)id(beep).execute(false,tone,0,0,-1);
     - action: tx_read_clip
       variables:
         slot: int
@@ -156,6 +206,8 @@ api:
       then:
         - lambda: |-
             bool ok = tx86::clips.upload(slot, token, pos, size_bytes, payload);
+            if (ok && slot>=2 && pos+1536>=size_bytes)
+              id(gesture_clips).publish_state(tx86::clips.gesture_status());
             id(clip_info).publish_state(tx86::clips.status(token, ok ? pos : -1));
     - action: tx_paint
       variables:
@@ -210,6 +262,10 @@ sensor:
     update_interval: 10s
 text_sensor:
   - platform: template
+    name: TX Night LEDs
+    id: night_leds_state
+    update_interval: never
+  - platform: template
     name: TX Daily
     id: daily_state
     update_interval: never
@@ -262,6 +318,11 @@ text_sensor:
     entity_category: diagnostic
     update_interval: never
   - platform: template
+    name: TX Gesture Clips
+    id: gesture_clips
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
     name: TX Clip Info
     id: clip_info
     entity_category: diagnostic
@@ -290,6 +351,36 @@ text_sensor:
     lambda: return tx_ring.snapshot(1);
 
 switch:
+  - platform: template
+    name: "Звук жеста · касание"
+    id: enable_tap_audio
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: mdi:volume-medium
+  - platform: template
+    name: "Звук жеста · влево"
+    id: enable_left_audio
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: mdi:volume-medium
+  - platform: template
+    name: "Звук жеста · вправо"
+    id: enable_right_audio
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: mdi:volume-medium
+  - platform: template
+    name: "Звук жеста · двойное касание"
+    id: enable_double_audio
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: mdi:volume-medium
+  - platform: template
+    name: "Звук жеста · удержание"
+    id: enable_hold_audio
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    icon: mdi:volume-medium
   - platform: gpio
     id: panel_power
     internal: true
@@ -369,9 +460,17 @@ event:
     icon: mdi:gesture-swipe-horizontal
 
 globals:
+  - id: active_beep_level
+    type: float
+    restore_value: false
   - id: daily
     type: 'std::array<int,9>'
     initial_value: '{0,1380,420,15,16746564,20,1,0,70}'
+    restore_value: true
+    storage: flash
+  - id: night_leds
+    type: uint32_t
+    initial_value: '0x0FFFFFFFu'
     restore_value: true
     storage: flash
   - id: local_touch
@@ -450,6 +549,48 @@ light:
 
 select:
   - <<: *effect
+    id: audio_tap_tone
+    name: "Сигнал жеста · касание"
+    icon: mdi:music-note
+    options: ["Sonoff 1", "Sonoff 2 · Выключение", "Sonoff 3", "Sonoff 4 · Включение", "Sonoff 5", "Sonoff 6", "Sonoff 7", "Свой файл"]
+    initial_option: "Sonoff 1"
+  - <<: *effect
+    id: audio_left_tone
+    name: "Сигнал жеста · влево"
+    icon: mdi:music-note
+    options: ["Sonoff 1", "Sonoff 2 · Выключение", "Sonoff 3", "Sonoff 4 · Включение", "Sonoff 5", "Sonoff 6", "Sonoff 7", "Свой файл"]
+    initial_option: "Sonoff 2 · Выключение"
+  - <<: *effect
+    id: audio_right_tone
+    name: "Сигнал жеста · вправо"
+    icon: mdi:music-note
+    options: ["Sonoff 1", "Sonoff 2 · Выключение", "Sonoff 3", "Sonoff 4 · Включение", "Sonoff 5", "Sonoff 6", "Sonoff 7", "Свой файл"]
+    initial_option: "Sonoff 3"
+  - <<: *effect
+    id: audio_double_tone
+    name: "Сигнал жеста · двойное касание"
+    icon: mdi:music-note
+    options: ["Sonoff 1", "Sonoff 2 · Выключение", "Sonoff 3", "Sonoff 4 · Включение", "Sonoff 5", "Sonoff 6", "Sonoff 7", "Свой файл"]
+    initial_option: "Sonoff 4 · Включение"
+  - <<: *effect
+    id: audio_hold_tone
+    name: "Сигнал жеста · удержание"
+    icon: mdi:music-note
+    options: ["Sonoff 1", "Sonoff 2 · Выключение", "Sonoff 3", "Sonoff 4 · Включение", "Sonoff 5", "Sonoff 6", "Sonoff 7", "Свой файл"]
+    initial_option: "Sonoff 5"
+  - <<: *effect
+    id: pulse_on
+    name: "TX Relay On Pattern"
+    icon: mdi:vibrate
+    options: ["Выключена", "Стандартная", "Щелчок", "Двойной импульс", "Длинный импульс", "Нарастание", "Затухание", "Тройной импульс", "Сердцебиение", "Ступени", "Общие настройки"]
+    initial_option: "Общие настройки"
+  - <<: *effect
+    id: pulse_off
+    name: "TX Relay Off Pattern"
+    icon: mdi:vibrate
+    options: ["Выключена", "Стандартная", "Щелчок", "Двойной импульс", "Длинный импульс", "Нарастание", "Затухание", "Тройной импульс", "Сердцебиение", "Ступени", "Общие настройки"]
+    initial_option: "Общие настройки"
+  - <<: *effect
     id: haptic_tap
     name: "Вибрация · касание"
     icon: mdi:vibrate
@@ -494,11 +635,31 @@ select:
   - <<: *effect
     id: transition_on
     name: "TX Transition On"
-    options: ["Нет", "Пресет 1", "Пресет 2", "Пресет 3", "Пресет 4", "Пресет 5", "Пресет 6", "Пресет 7", "Пресет 8", "Пресет 9", "Пресет 10", "Пресет 11", "Пресет 12", "Пресет 13", "Пресет 14", "Пресет 15", "Пресет 16"]
+    options: &transitions ["Нет", "Пресет 1", "Пресет 2", "Пресет 3", "Пресет 4", "Пресет 5", "Пресет 6", "Пресет 7", "Пресет 8", "Пресет 9", "Пресет 10", "Пресет 11", "Пресет 12", "Пресет 13", "Пресет 14", "Пресет 15", "Пресет 16"]
   - <<: *effect
     id: transition_off
     name: "TX Transition Off"
-    options: ["Нет", "Пресет 1", "Пресет 2", "Пресет 3", "Пресет 4", "Пресет 5", "Пресет 6", "Пресет 7", "Пресет 8", "Пресет 9", "Пресет 10", "Пресет 11", "Пресет 12", "Пресет 13", "Пресет 14", "Пресет 15", "Пресет 16"]
+    options: *transitions
+  - <<: *effect
+    id: gesture_tap_transition
+    name: "TX Gesture Tap Transition"
+    options: *transitions
+  - <<: *effect
+    id: gesture_left_transition
+    name: "TX Gesture Left Transition"
+    options: *transitions
+  - <<: *effect
+    id: gesture_right_transition
+    name: "TX Gesture Right Transition"
+    options: *transitions
+  - <<: *effect
+    id: gesture_double_transition
+    name: "TX Gesture Double Transition"
+    options: *transitions
+  - <<: *effect
+    id: gesture_hold_transition
+    name: "TX Gesture Hold Transition"
+    options: *transitions
   - <<: *effect
     id: effect_off
     name: "Эффект при выключенном свете"
@@ -558,7 +719,8 @@ output:
   - platform: gpio
     id: relay
     pin: GPIO18
-  - platform: gpio
+  - platform: ledc
+    frequency: 20000 Hz
     id: motor
     pin: GPIO21
   - platform: gpio
@@ -602,27 +764,146 @@ media_player:
       - script.stop: beep
       - lambda: |-
           id(panel_speaker).set_mute_state(id(speech).is_muted());
-          id(panel_speaker).set_volume(tx86::i2s_volume(tx_ring.volume(id(speech).volume*100.f)*.01f));
-          if (!id(speech).is_muted() && id(speech).volume > 0) id(amplifier).turn_on();
+          id(panel_speaker).set_volume(tx86::i2s_volume(tx_ring.volume(id(speech).tx_level()*100.f)*.01f));
+          if (!id(speech).is_muted() && tx_ring.volume(id(speech).tx_level()*100.f) > 0) id(amplifier).turn_on();
           else id(amplifier).turn_off();
     on_idle:
       - lambda: if (!id(beep).is_running()) id(amplifier).turn_off();
     on_volume:
       - lambda: |-
           if (id(speech).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING) {
-            float level = tx_ring.volume(id(speech).volume*100.f)*.01f;
+            float level = tx_ring.volume(id(speech).tx_level()*100.f)*.01f;
             id(panel_speaker).set_volume(tx86::i2s_volume(level));
             if (!id(speech).is_muted() && level > 0) id(amplifier).turn_on();
             else id(amplifier).turn_off();
           }
     on_unmute:
-      - lambda: if (id(speech).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING && tx_ring.volume(id(speech).volume*100.f)>0) id(amplifier).turn_on();
+      - lambda: if (id(speech).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING && tx_ring.volume(id(speech).tx_level()*100.f)>0) id(amplifier).turn_on();
     on_turn_off:
       - lambda: if (!id(beep).is_running()) id(amplifier).turn_off();
     on_mute:
       - lambda: if (!id(beep).is_running()) id(amplifier).turn_off();
 
+  - platform: tx_identity
+    id: notice_audio
+    name: "TX Notice Audio"
+    source_id: speech
+
 number:
+  - &motor_strength
+    platform: template
+    name: "TX Vibration Relay"
+    id: power_relay
+    min_value: 0
+    max_value: 100
+    step: 1
+    initial_value: 100
+    unit_of_measurement: "%"
+    mode: slider
+    icon: mdi:vibrate
+    optimistic: true
+    restore_value: true
+  - <<: *motor_strength
+    id: pulse_power_on
+    name: "TX Relay On Strength"
+  - platform: template
+    name: "TX Relay On Duration"
+    id: pulse_duration_on
+    mode: slider
+    min_value: 10
+    max_value: 120
+    step: 5
+    initial_value: 25
+    unit_of_measurement: ms
+    optimistic: true
+    restore_value: true
+  - <<: *motor_strength
+    id: pulse_power_off
+    name: "TX Relay Off Strength"
+  - platform: template
+    name: "TX Relay Off Duration"
+    id: pulse_duration_off
+    mode: slider
+    min_value: 10
+    max_value: 120
+    step: 5
+    initial_value: 25
+    unit_of_measurement: ms
+    optimistic: true
+    restore_value: true
+  - <<: *motor_strength
+    name: "TX Vibration Tap"
+    id: power_tap
+  - <<: *motor_strength
+    name: "TX Vibration Left"
+    id: power_left
+  - <<: *motor_strength
+    name: "TX Vibration Right"
+    id: power_right
+  - <<: *motor_strength
+    name: "TX Vibration Double"
+    id: power_double
+  - <<: *motor_strength
+    name: "TX Vibration Hold"
+    id: power_hold
+  - <<: *motor_strength
+    name: "TX Vibration Notice"
+    id: power_notice
+  - platform: template
+    name: "Громкость жеста · касание"
+    id: audio_tap_level
+    unit_of_measurement: "%"
+    mode: slider
+    min_value: 0
+    max_value: 100
+    step: 1
+    initial_value: 40
+    optimistic: true
+    restore_value: true
+  - platform: template
+    name: "Громкость жеста · влево"
+    id: audio_left_level
+    unit_of_measurement: "%"
+    mode: slider
+    min_value: 0
+    max_value: 100
+    step: 1
+    initial_value: 40
+    optimistic: true
+    restore_value: true
+  - platform: template
+    name: "Громкость жеста · вправо"
+    id: audio_right_level
+    unit_of_measurement: "%"
+    mode: slider
+    min_value: 0
+    max_value: 100
+    step: 1
+    initial_value: 40
+    optimistic: true
+    restore_value: true
+  - platform: template
+    name: "Громкость жеста · двойное касание"
+    id: audio_double_level
+    unit_of_measurement: "%"
+    mode: slider
+    min_value: 0
+    max_value: 100
+    step: 1
+    initial_value: 40
+    optimistic: true
+    restore_value: true
+  - platform: template
+    name: "Громкость жеста · удержание"
+    id: audio_hold_level
+    unit_of_measurement: "%"
+    mode: slider
+    min_value: 0
+    max_value: 100
+    step: 1
+    initial_value: 40
+    optimistic: true
+    restore_value: true
   - platform: template
     name: "Интервал двойного касания"
     id: double_window
@@ -643,7 +924,8 @@ number:
     optimistic: true
     restore_value: true
     unit_of_measurement: ms
-  - platform: template
+  - &intensity_settings
+    platform: template
     name: "TX Intensity On"
     id: intensity_on
     mode: slider
@@ -654,7 +936,8 @@ number:
     unit_of_measurement: "%"
     optimistic: true
     restore_value: true
-  - platform: template
+  - &fade_settings
+    platform: template
     name: "TX Fade On"
     id: fade_on
     mode: slider
@@ -665,7 +948,8 @@ number:
     unit_of_measurement: "ms"
     optimistic: true
     restore_value: true
-  - platform: template
+  - &hold_settings
+    platform: template
     name: "TX Hold On"
     id: hold_on
     mode: slider
@@ -676,6 +960,51 @@ number:
     unit_of_measurement: "ms"
     optimistic: true
     restore_value: true
+  - <<: *intensity_settings
+    id: gesture_tap_intensity
+    name: "TX Gesture Tap Intensity"
+  - <<: *fade_settings
+    id: gesture_tap_fade
+    name: "TX Gesture Tap Fade"
+  - <<: *hold_settings
+    id: gesture_tap_hold
+    name: "TX Gesture Tap Hold"
+  - <<: *intensity_settings
+    id: gesture_left_intensity
+    name: "TX Gesture Left Intensity"
+  - <<: *fade_settings
+    id: gesture_left_fade
+    name: "TX Gesture Left Fade"
+  - <<: *hold_settings
+    id: gesture_left_hold
+    name: "TX Gesture Left Hold"
+  - <<: *intensity_settings
+    id: gesture_right_intensity
+    name: "TX Gesture Right Intensity"
+  - <<: *fade_settings
+    id: gesture_right_fade
+    name: "TX Gesture Right Fade"
+  - <<: *hold_settings
+    id: gesture_right_hold
+    name: "TX Gesture Right Hold"
+  - <<: *intensity_settings
+    id: gesture_double_intensity
+    name: "TX Gesture Double Intensity"
+  - <<: *fade_settings
+    id: gesture_double_fade
+    name: "TX Gesture Double Fade"
+  - <<: *hold_settings
+    id: gesture_double_hold
+    name: "TX Gesture Double Hold"
+  - <<: *intensity_settings
+    id: gesture_hold_intensity
+    name: "TX Gesture Hold Intensity"
+  - <<: *fade_settings
+    id: gesture_hold_fade
+    name: "TX Gesture Hold Fade"
+  - <<: *hold_settings
+    id: gesture_hold_hold
+    name: "TX Gesture Hold Hold"
   - platform: template
     name: "TX Intensity Off"
     id: intensity_off
@@ -744,6 +1073,30 @@ number:
     optimistic: true
     restore_value: true
   - platform: template
+    name: "TX Relay On Volume"
+    id: relay_volume_on
+    icon: mdi:volume-high
+    unit_of_measurement: "%"
+    mode: slider
+    min_value: -1
+    max_value: 100
+    step: 1
+    initial_value: -1
+    optimistic: true
+    restore_value: true
+  - platform: template
+    name: "TX Relay Off Volume"
+    id: relay_volume_off
+    icon: mdi:volume-high
+    unit_of_measurement: "%"
+    mode: slider
+    min_value: -1
+    max_value: 100
+    step: 1
+    initial_value: -1
+    optimistic: true
+    restore_value: true
+  - platform: template
     name: "Длительность вибрации"
     id: vibration_ms
     icon: mdi:timer-outline
@@ -769,15 +1122,15 @@ button:
     name: "Проверить звук"
     icon: mdi:volume-source
     on_press:
-      - lambda: id(beep).execute(id(main_light).remote_values.is_on(),0);
+      - lambda: id(beep).execute(id(main_light).remote_values.is_on(),0,0,0,0);
   - platform: template
     name: TX Preview On
     on_press:
-      - lambda: id(beep).execute(true,0);
+      - lambda: id(beep).execute(true,0,0,0,0);
   - platform: template
     name: TX Preview Off
     on_press:
-      - lambda: id(beep).execute(false,0);
+      - lambda: id(beep).execute(false,0,0,0,0);
   - platform: template
     name: "Проверить вибрацию"
     icon: mdi:vibrate
@@ -801,6 +1154,7 @@ script:
       - lambda: |-
               tx_ring.wake(millis());
               if (id(detached_touch).state) {
+                id(gesture_animation).execute(2);
                 id(tap_event).trigger("tap");
               } else {
                 id(local_touch) = true;
@@ -808,13 +1162,32 @@ script:
                 id(local_touch) = false;
                 App.wake_loop_threadsafe();
               }
-              const auto pattern = id(detached_touch).state ? id(haptic_tap).active_index().value_or(10) : 10;
-              if (pattern == tx86::Haptics::count) {
-                if (id(vibration_enabled).state) id(vibrate).execute();
+              if (id(detached_touch).state) {
+                const auto pattern=id(haptic_tap).active_index().value_or(10);
+                if (pattern==tx86::Haptics::count) {
+                  if (id(vibration_enabled).state) id(vibrate).execute();
+                } else {
+                  tx86::haptics.start(pattern, id(vibration_ms).state, id(power_tap).state, millis(), *id(motor));
+                }
+                id(gesture_audio).execute(2);
               } else {
-                tx86::haptics.start(pattern, id(vibration_ms).state, millis(), *id(motor));
+                const bool lit=id(main_light).remote_values.is_on();
+                if (id(vibration_enabled).state) id(relay_pulse).execute(lit);
+                if (id(sound_enabled).state) id(beep).execute(lit,0,0,0,0);
               }
-              if (id(sound_enabled).state) id(beep).execute(id(main_light).remote_values.is_on(),0);
+  - id: relay_pulse
+    parameters:
+      lit: bool
+    then:
+      - lambda: |-
+          const auto pattern=(lit ? id(pulse_on).active_index() : id(pulse_off).active_index()).value_or(10);
+          if (pattern==tx86::Haptics::count) {
+            id(vibrate).execute();
+          } else {
+            const unsigned duration=lit ? id(pulse_duration_on).state : id(pulse_duration_off).state;
+            const float strength=lit ? id(pulse_power_on).state : id(pulse_power_off).state;
+            tx86::haptics.start(pattern,duration,strength,millis(),*id(motor));
+          }
   - id: play_transition
     parameters:
       lit: bool
@@ -827,7 +1200,7 @@ script:
             lit ? id(intensity_on).state : id(intensity_off).state);
   - id: vibrate
     then:
-      - lambda: tx86::haptics.start(1, id(vibration_ms).state, millis(), *id(motor));
+      - lambda: tx86::haptics.start(1, id(vibration_ms).state, id(power_relay).state, millis(), *id(motor));
 
   - id: gesture_feedback
     parameters:
@@ -838,14 +1211,77 @@ script:
           const auto pattern = gesture == 0 ? id(haptic_left).active_index() :
                                gesture == 1 ? id(haptic_right).active_index() :
                                gesture == 2 ? id(haptic_double).active_index() : id(haptic_hold).active_index();
-          tx86::haptics.start(pattern.value_or(0), id(vibration_ms).state, millis(), *id(motor));
+          const float strength=gesture==0 ? id(power_left).state : gesture==1 ? id(power_right).state :
+                               gesture==2 ? id(power_double).state : id(power_hold).state;
+          tx86::haptics.start(pattern.value_or(0), id(vibration_ms).state, strength, millis(), *id(motor));
+          id(gesture_animation).execute(gesture+3);
           if (gesture < 2) id(swipe_event).trigger(names[gesture]);
           else id(extra_event).trigger(names[gesture]);
+          id(gesture_audio).execute(gesture+3);
+
+  - id: gesture_animation
+    parameters:
+      slot: int
+    then:
+      - lambda: |-
+          auto show=[](auto *preset, auto *duration, auto *fade, auto *level) {
+            unsigned choice=preset->active_index().value_or(0);
+            if (choice && tx86::studio.period(choice-1))
+              tx_ring.trigger(millis(), choice, duration->state, fade->state, level->state, true);
+          };
+          switch (slot) {
+            case 2: show(id(gesture_tap_transition), id(gesture_tap_hold), id(gesture_tap_fade), id(gesture_tap_intensity)); break;
+            case 3: show(id(gesture_left_transition), id(gesture_left_hold), id(gesture_left_fade), id(gesture_left_intensity)); break;
+            case 4: show(id(gesture_right_transition), id(gesture_right_hold), id(gesture_right_fade), id(gesture_right_intensity)); break;
+            case 5: show(id(gesture_double_transition), id(gesture_double_hold), id(gesture_double_fade), id(gesture_double_intensity)); break;
+            case 6: show(id(gesture_hold_transition), id(gesture_hold_hold), id(gesture_hold_fade), id(gesture_hold_intensity)); break;
+          }
+  - id: gesture_audio
+    parameters:
+      sound_slot: int
+    then:
+      - lambda: |-
+          if (id(speech).is_muted() || id(speech).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING) return;
+          int tone;
+          float level;
+          switch(sound_slot) {
+              case 2:
+                if (!id(enable_tap_audio).state) return;
+                tone=id(audio_tap_tone).active_index().value_or(0);
+                level=id(audio_tap_level).state;
+                break;
+              case 3:
+                if (!id(enable_left_audio).state) return;
+                tone=id(audio_left_tone).active_index().value_or(0);
+                level=id(audio_left_level).state;
+                break;
+              case 4:
+                if (!id(enable_right_audio).state) return;
+                tone=id(audio_right_tone).active_index().value_or(0);
+                level=id(audio_right_level).state;
+                break;
+              case 5:
+                if (!id(enable_double_audio).state) return;
+                tone=id(audio_double_tone).active_index().value_or(0);
+                level=id(audio_double_level).state;
+                break;
+              case 6:
+                if (!id(enable_hold_audio).state) return;
+                tone=id(audio_hold_tone).active_index().value_or(0);
+                level=id(audio_hold_level).state;
+                break;
+              default: return;
+          }
+          if (tx_ring.volume(level)<=0 || (tone==7 && !tx86::clips.available(sound_slot))) return;
+          id(beep).execute(false,0,sound_slot,tone,level);
 
   - id: beep
     parameters:
       turning_on: bool
       notice: int
+      sound_slot: int
+      sound_tone: int
+      sound_level: float
     mode: restart
     then:
       - if:
@@ -853,10 +1289,19 @@ script:
             lambda: return id(speech).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING;
           then:
             - script.stop: beep
+      - lambda: |-
+          if (sound_slot || notice) {
+            const float level = (!sound_slot && sound_level < 0) ? id(speech).volume * 100.f : sound_level;
+            id(active_beep_level) = id(speech).is_muted() ? 0.f : level;
+          } else {
+            // -1 inherits the existing shared volume.
+            const float level = turning_on ? id(relay_volume_on).state : id(relay_volume_off).state;
+            id(active_beep_level) = level >= 0 ? level : id(beep_level).state;
+          }
       - output.turn_off: amplifier
       - if:
           condition:
-            lambda: return tx_ring.volume(notice?(id(speech).is_muted()?0.f:id(speech).volume*100.f):id(beep_level).state) > 0;
+            lambda: return tx_ring.volume(id(active_beep_level)) > 0;
           then:
             - lambda: |-
                   id(panel_speaker).set_mute_state(false);
@@ -873,10 +1318,10 @@ script:
                   - output.turn_on: amplifier
                   - delay: 20ms
                   - lambda: |-
-                      tx86::clips.begin(turning_on, notice ? notice-1 : turning_on ? id(tone_on).active_index().value_or(3) : id(tone_off).active_index().value_or(1));
+                      tx86::clips.begin(sound_slot ? sound_slot : int(turning_on), sound_slot ? sound_tone : notice ? notice-1 : turning_on ? id(tone_on).active_index().value_or(3) : id(tone_off).active_index().value_or(1));
                   - wait_until:
                       condition:
-                        lambda: return tx86::clips.pump(*id(panel_speaker), tx_ring.volume(notice?(id(speech).is_muted()?0.f:id(speech).volume*100.f):id(beep_level).state));
+                        lambda: return tx86::clips.pump(*id(panel_speaker), tx_ring.volume(id(active_beep_level)));
                       timeout: 5800ms
                   - wait_until:
                       condition:
@@ -941,7 +1386,7 @@ interval:
             stamp=now;
           }
           if(id(speech).state==media_player::MEDIA_PLAYER_STATE_ANNOUNCING&&!id(speech).is_muted())
-            id(panel_speaker).set_volume(tx86::i2s_volume(tx_ring.volume(id(speech).volume*100.f)*.01f));
+            id(panel_speaker).set_volume(tx86::i2s_volume(tx_ring.volume(id(speech).tx_level()*100.f)*.01f));
   - interval: 5ms
     then:
       - lambda: |-

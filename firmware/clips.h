@@ -16,8 +16,14 @@ static_assert(sizeof(SoundIndex)==40);
 class Clips {
   static constexpr unsigned block=1536, limit=48000;
   nvs_handle_t db{};
-  uint32_t meta[2]{};
-  const char *keys[2]={"off","on"};
+  // The two relay clips stay in NVS. Gesture clips use the unused tail of
+  // tx_audio only if the verified stock bank ends before it.
+  static constexpr unsigned start=0x88000, stride=0xc000, slots=7;
+  static_assert(start+10*stride==0x100000 && limit<=stride);
+  bool space=false;
+  static unsigned address(unsigned s,unsigned b){return start+((s-2)*2+b)*stride;}
+  uint32_t meta[slots]{};
+  const char *keys[slots]={"off","on","tap","left","right","double","hold"};
   int session{}, target=-1, next{}, total{};
   unsigned slot{}, bank{}, remaining{}, index{}, cursor{}, used{};
   int16_t pcm[800];
@@ -41,6 +47,7 @@ class Clips {
       if(esp_partition_read(sounds,pos,pcm,n)!=ESP_OK)return false;
       crc=esp_crc32_le(crc,reinterpret_cast<const uint8_t*>(pcm),n);
     }
+    space=crc==directory.crc && size<=start && sounds->size>=start+10*stride;
     return crc==directory.crc;
   }
   uint32_t deadline{};
@@ -59,10 +66,18 @@ class Clips {
       ESP_LOGW("clips","No valid local sound bank. Custom clips remain available.");
     }
     if(nvs_open("txclips",NVS_READWRITE,&db)!=ESP_OK) return;
-    for(int s=0;s<2;s++){
+    for(int s=0;s<(space?7:2);s++){
       uint32_t m=0;
       if(nvs_get_u32(db,keys[s],&m)==ESP_OK && m<=limit*2+1 && !(m&2)) meta[s]=m;
     }
+  }
+  bool available(unsigned s) const {return s<slots && (meta[s]>>1)>0;}
+  std::string gesture_status() const {
+    if(!space || !db)return "disabled";
+    char out[48];
+    snprintf(out,sizeof(out),"%u,%u,%u,%u,%u",unsigned(meta[2]>>1),unsigned(meta[3]>>1),
+      unsigned(meta[4]>>1),unsigned(meta[5]>>1),unsigned(meta[6]>>1));
+    return out;
   }
   std::string status(int token=0,int part=0) const {
     nvs_stats_t st{};
@@ -74,7 +89,7 @@ class Clips {
   }
   // Write the inactive bank first. Only the final metadata write makes it audible.
   bool upload(int s,int token,int pos,int size,const std::string &data){
-    if(!db||s<0||s>1||token<1||pos<0||size<0||size>int(limit)||(size&1))return false;
+    if(!db||s<0||s>=(space?7:2)||token<1||pos<0||size<0||size>int(limit)||(size&1))return false;
     if(pos==0){
       target=s;session=token;next=0;total=size;
       if(!size){target=-1;return data.empty() && commit(s,meta[s]&1);}
@@ -85,17 +100,31 @@ class Clips {
     static uint8_t buf[block+1];
     if(esphome::base64_decode(data,buf,sizeof(buf))!=n)return false;
     const unsigned b=1-(meta[s]&1);
-    if(nvs_set_blob(db,key(s,b,pos/block).c_str(),buf,n)!=ESP_OK)return false;
+    if(s>=2){
+      const unsigned base=address(s,b);
+      if(!pos && esp_partition_erase_range(sounds,base,((size+4095)/4096)*4096)!=ESP_OK)return false;
+      if(esp_partition_write(sounds,base+pos,buf,n)!=ESP_OK)return false;
+      uint8_t verify[128];
+      for(unsigned i=0;i<n;i+=sizeof(verify)){
+        size_t count=std::min<unsigned>(sizeof(verify),n-i);
+        if(esp_partition_read(sounds,base+pos+i,verify,count)!=ESP_OK || memcmp(buf+i,verify,count))return false;
+      }
+    }else if(nvs_set_blob(db,key(s,b,pos/block).c_str(),buf,n)!=ESP_OK)return false;
     next+=n;
     if(next<total)return true;
     target=-1;
     return commit(s,(size<<1)|b);
   }
   std::string export_page(int s,int page){
-    if(s<0||s>1||page<0||page>=375)return "error";
+    if(s<0||s>=(space?7:2)||page<0||page>=375)return "error";
     unsigned off=unsigned(page)*128;
     if(off>=(meta[s]>>1))return "error";
     static uint8_t buf[block];
+    if(s>=2){
+      unsigned bytes=std::min<unsigned>(128u,(meta[s]>>1)-off);
+      if(esp_partition_read(sounds,address(s,meta[s]&1)+off,buf,bytes)!=ESP_OK)return "error";
+      return Studio::encode(buf,bytes);
+    }
     size_t n=sizeof(buf);
     if(nvs_get_blob(db,key(s,meta[s]&1,off/block).c_str(),buf,&n)!=ESP_OK || n<=off%block)return "error";
     return Studio::encode(buf+off%block,std::min<size_t>(128,n-off%block));
@@ -103,7 +132,8 @@ class Clips {
   void begin(unsigned s,unsigned choice){
     leveler = Leveler{};
     slot=s;bank=meta[s]&1;remaining=meta[s]>>1;index=cursor=used=0;
-    original=choice!=7 || !remaining;
+    original=choice!=7 || (!remaining && s<2);
+    if(!original && s>=2)offset=address(s,bank);
     if(original){
       unsigned selected=choice<7 ? choice : (s?3:1);
       offset=sizeof(directory);
@@ -118,7 +148,7 @@ class Clips {
       if(!remaining)return true;
       used=std::min(block,remaining);
       cursor=0;
-      if(original){
+      if(original || slot>=2){
         if(esp_partition_read(sounds,offset,pcm,used)!=ESP_OK)return true;
         offset+=used;
       }else{
