@@ -4,6 +4,7 @@
 #include "esphome/components/select/select.h"
 #include <array>
 #include <cmath>
+#include <cstring>
 #include "panel_map.h"
 #include "scenes.h"
 
@@ -133,9 +134,20 @@ class Ring {
   bool gesture_active(uint32_t stamp) const {
     return transition_.gesture && transition_.choice && stamp-transition_.start < transition_.hold+transition_.fade;
   }
-  void trigger(uint32_t stamp, unsigned choice, unsigned hold, unsigned fade, unsigned level, bool gesture=false) {
-    transition_ = {stamp,choice,hold,fade,studio.gamma[(level*255+50)/100]/255.f,gesture};
+  void trigger(uint32_t stamp, unsigned choice, unsigned hold, unsigned fade, unsigned level, bool gesture=false, unsigned lead=0) {
+    transition_ = {stamp,choice,hold,fade,studio.gamma[(level*255+50)/100]/255.f,gesture,std::min(lead,std::min(hold,fade))};
     dirty_ = true;
+  }
+
+  // Append after the 16 slots to preserve existing selected indices.
+  static constexpr unsigned PROFILE_FADE = 17;
+  void fade_profile(uint32_t stamp, unsigned duration, bool preview, bool lit) {
+    // Previews visit the opposite profile and return without touching the relay.
+    const bool returning = preview && active() == unsigned(lit);
+    trigger(stamp,PROFILE_FADE,returning ? 250 : duration,0,0);
+    preview_return_ = preview ? (returning ? duration : 250) : 0;
+    std::memcpy(fade_from_,sent_,sizeof(sent_));
+    waking=false;
   }
 
   void render(uint32_t stamp, unsigned speed) {
@@ -145,7 +157,31 @@ class Ring {
     previous=stamp;
     const uint64_t now=phase100/100;
     if (!leds_) return;
-    const unsigned bank = active();
+    float from_weight=0.f;
+    unsigned bank=active();
+    if (transition_.choice==PROFILE_FADE) {
+      auto &tr=transition_;
+      if(mode)tr.choice=0;
+      else {
+        unsigned elapsed=stamp-tr.start;
+        if(preview_return_ && elapsed>=tr.hold){
+          std::memcpy(fade_from_,sent_,sizeof(sent_));
+          tr.start=stamp;
+          tr.hold=preview_return_;
+          preview_return_=0;
+          elapsed=0;
+          dirty_=true;
+        }
+        if(preview_return_)bank=1-bank;
+        if(elapsed>=tr.hold){
+          tr.choice=0;
+          dirty_=true;
+        }else{
+          const float t=float(elapsed)/tr.hold;
+          from_weight=1.f-t*t*(3.f-2.f*t);
+        }
+      }
+    }
     const auto master = Pixel::from(base_[bank]->remote_values);
     const auto fx = master.on ? effect_[bank]->active_index().value_or(0) : 0;
     static unsigned seen=0,last=0;
@@ -160,27 +196,25 @@ class Ring {
     const unsigned age=stamp-since;
     if(mode && age>=span){mode=0;dirty_=true;}
     if(mode && mode==6 && preset)overlay=studio.sample(preset-1,age,1);
-    if (!mode && transition_.choice) {
+    if (!mode && transition_.choice && transition_.choice!=PROFILE_FADE) {
       auto &tr=transition_;
-      const unsigned elapsed=stamp-tr.start, total=tr.hold+tr.fade;
+      const unsigned elapsed=stamp-tr.start, fade_start=tr.hold-tr.lead, total=fade_start+tr.fade;
       const unsigned slot=tr.choice-1;
       const unsigned period=studio.period(slot);
       if (elapsed>=total || !period) {
         tr.choice=0;
         dirty_=true; // Repaint even when returning to a static or dark profile.
       } else {
-        // Studio loops the preset. Keep its tempo while only the mix fades.
-        const uint64_t position = uint64_t(elapsed) * period / tr.hold;
-        overlay=studio.sample(slot,position,1);
+        overlay=studio.sample(slot,elapsed,1,tr.hold,tr.fade,tr.gesture);
         if (overlay.a) waking=false;  // The touch highlight must not cover the transition.
-        if (elapsed>tr.hold) {
-          const float t=float(elapsed-tr.hold)/tr.fade;
+        if (elapsed>fade_start) {
+          const float t=float(elapsed-fade_start)/tr.fade;
           weight=1.f-t*t*(3.f-2.f*t);
         }
       }
     }
     if(waking&&stamp-wake_at>=1500){waking=false;dirty_=true;}
-    if (!dirty_ && fx==0 && !overlay.a && !mode && !waking) return;
+    if (!dirty_ && fx==0 && !overlay.a && !mode && !waking && transition_.choice!=PROFILE_FADE) return;
     const float boost=waking?std::min(1.f,std::min((stamp-wake_at)/280.f,(1500-(stamp-wake_at))/700.f)):0.f;
     float progress=mode?float(age)/span:0.f;
     float alpha=mode?std::min(1.f,std::min(age/120.f,(span-age)/350.f)):0.f;
@@ -243,6 +277,7 @@ class Ring {
           v+=std::max(0.f,studio.gamma[c==0?255:c==1?186:112]*.6f-v)*boost;
         }
         v*=level;
+        if(from_weight>0.f)v+=(fade_from_[i][c]-v)*from_weight;
         // A fixed fractional intensity must produce a stable LED value.
         // Small hysteresis only on moving, near-black channels.
         const int last=sent_[i][c];
@@ -295,13 +330,15 @@ class Ring {
     unsigned choice,hold,fade;
     float gain;
     bool gesture;
+    unsigned lead;
   } transition_{};
   Light *relay_{}, *live_{}, *base_[2]{}, *editor_{};
   Selector *profile_{}, *area_{}, *effect_[2]{};
   light::AddressableLight *leds_{};
   uint64_t *slots_{};
   float linear_[28][3]{}, energy_[28]{};
-  uint8_t sent_[28][3]{};
+  uint8_t sent_[28][3]{}, fade_from_[28][3]{};
+  unsigned preview_return_{};
   bool sent_once_{};
   bool syncing_{false}, dirty_{false};
   bool changed_[2]{};

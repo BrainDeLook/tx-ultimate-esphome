@@ -13,7 +13,7 @@ esphome:
   name_add_mac_suffix: true
   project:
     name: braindelook.tx_ultimate
-    version: 17.4.0
+    version: 17.4.1
   friendly_name: Sonoff TX Ultimate
   compile_process_limit: 4
   includes:
@@ -50,7 +50,7 @@ esphome:
             id(speech).make_call().set_command(media_player::MEDIA_PLAYER_COMMAND_TURN_ON).perform();
             id(main_light).add_remote_values_callback([previous = id(main_light).remote_values.is_on()]() mutable {
               const bool current = id(main_light).remote_values.is_on();
-              if (previous != current && (id(local_touch) || !tx_ring.gesture_active(millis()))) id(play_transition).execute(current);
+              if (previous != current && (id(local_touch) || !tx_ring.gesture_active(millis()))) id(play_transition).execute(current, false);
               if (previous != current && !id(local_touch) && id(remote_beep).state)
                 id(beep).execute(id(main_light).remote_values.is_on(),0,0,0,0);
               previous = current;
@@ -97,7 +97,7 @@ api:
         lit: bool
       then:
         - lambda: |-
-            id(play_transition).execute(lit);
+            id(play_transition).execute(lit, true);
             id(relay_pulse).execute(lit);
             id(beep).execute(lit,0,0,0,0);
     - action: tx_preview_relay_pulse
@@ -635,7 +635,7 @@ select:
   - <<: *effect
     id: transition_on
     name: "TX Transition On"
-    options: &transitions ["Нет", "Пресет 1", "Пресет 2", "Пресет 3", "Пресет 4", "Пресет 5", "Пресет 6", "Пресет 7", "Пресет 8", "Пресет 9", "Пресет 10", "Пресет 11", "Пресет 12", "Пресет 13", "Пресет 14", "Пресет 15", "Пресет 16"]
+    options: &transitions ["Нет", "Пресет 1", "Пресет 2", "Пресет 3", "Пресет 4", "Пресет 5", "Пресет 6", "Пресет 7", "Пресет 8", "Пресет 9", "Пресет 10", "Пресет 11", "Пресет 12", "Пресет 13", "Пресет 14", "Пресет 15", "Пресет 16", "Плавный переход"]
   - <<: *effect
     id: transition_off
     name: "TX Transition Off"
@@ -643,23 +643,23 @@ select:
   - <<: *effect
     id: gesture_tap_transition
     name: "TX Gesture Tap Transition"
-    options: *transitions
+    options: &gesture_transitions ["Нет", "Пресет 1", "Пресет 2", "Пресет 3", "Пресет 4", "Пресет 5", "Пресет 6", "Пресет 7", "Пресет 8", "Пресет 9", "Пресет 10", "Пресет 11", "Пресет 12", "Пресет 13", "Пресет 14", "Пресет 15", "Пресет 16"]
   - <<: *effect
     id: gesture_left_transition
     name: "TX Gesture Left Transition"
-    options: *transitions
+    options: *gesture_transitions
   - <<: *effect
     id: gesture_right_transition
     name: "TX Gesture Right Transition"
-    options: *transitions
+    options: *gesture_transitions
   - <<: *effect
     id: gesture_double_transition
     name: "TX Gesture Double Transition"
-    options: *transitions
+    options: *gesture_transitions
   - <<: *effect
     id: gesture_hold_transition
     name: "TX Gesture Hold Transition"
-    options: *transitions
+    options: *gesture_transitions
   - <<: *effect
     id: effect_off
     name: "Эффект при выключенном свете"
@@ -948,6 +948,22 @@ number:
     unit_of_measurement: "ms"
     optimistic: true
     restore_value: true
+  - &lead_settings
+    platform: template
+    name: "TX Lead On"
+    id: lead_on
+    mode: slider
+    min_value: 0
+    max_value: 5000
+    step: 10
+    initial_value: 180
+    unit_of_measurement: "ms"
+    optimistic: true
+    restore_value: true
+  - <<: *lead_settings
+    id: lead_off
+    name: "TX Lead Off"
+    initial_value: 100
   - &hold_settings
     platform: template
     name: "TX Hold On"
@@ -1113,11 +1129,11 @@ button:
   - platform: template
     name: "TX Test Transition On"
     on_press:
-      - lambda: id(play_transition).execute(true);
+      - lambda: id(play_transition).execute(true, true);
   - platform: template
     name: "TX Test Transition Off"
     on_press:
-      - lambda: id(play_transition).execute(false);
+      - lambda: id(play_transition).execute(false, true);
   - platform: template
     name: "Проверить звук"
     icon: mdi:volume-source
@@ -1191,13 +1207,19 @@ script:
   - id: play_transition
     parameters:
       lit: bool
+      preview: bool
     then:
       - lambda: |-
           const unsigned choice=lit ? id(transition_on).active_index().value_or(0) : id(transition_off).active_index().value_or(0);
+          if (choice == tx86::Ring::PROFILE_FADE) {
+            tx_ring.fade_profile(millis(), lit ? id(hold_on).state : id(hold_off).state, preview, lit);
+            return;
+          }
           tx_ring.trigger(millis(), choice,
             lit ? id(hold_on).state : id(hold_off).state,
             lit ? id(fade_on).state : id(fade_off).state,
-            lit ? id(intensity_on).state : id(intensity_off).state);
+            lit ? id(intensity_on).state : id(intensity_off).state, false,
+            lit ? id(lead_on).state : id(lead_off).state);
   - id: vibrate
     then:
       - lambda: tx86::haptics.start(1, id(vibration_ms).state, id(power_relay).state, millis(), *id(motor));

@@ -1,5 +1,6 @@
 #pragma once
 #include <nvs.h>
+#include <algorithm>
 #include "esphome/core/helpers.h"
 
 namespace tx86 {
@@ -91,7 +92,7 @@ class Studio {
   }
   unsigned period(unsigned slot) const { return periods[slot]; }
   struct Blend {const Frame *a{}, *b{};float t{};};
-  Blend sample(int i,uint64_t elapsed,unsigned layer=0) {
+  Blend sample(int i,uint64_t elapsed,unsigned layer=0,unsigned hold=0,unsigned fade=0,bool gesture=false) {
     if(!periods[i])return {};
     auto &page=cache[layer];
     if(page.id!=i){
@@ -100,6 +101,19 @@ class Studio {
       page.id=i;
     }
     const auto &s=page.scene;
+    if(hold){
+      const Frame &last=s.frames[s.count-1];
+      if(last.curve==2 && (fade || !gesture)){
+        // Relay movement ends at hold. Gestures keep their previous timing.
+        // Exclude the final still frame from the motion duration.
+        const unsigned moving=periods[i]-last.ticks*50;
+        const unsigned finish=hold+(gesture?std::min(180u,fade/2):0u);
+        if(elapsed>=finish)return {&last,&last,0.f};
+        elapsed=elapsed*moving/finish;
+      }else{
+        elapsed=elapsed*periods[i]/hold;
+      }
+    }
     unsigned at=elapsed%periods[i];
     for(int j=0;j<s.count;j++){
       const auto &f=s.frames[j];

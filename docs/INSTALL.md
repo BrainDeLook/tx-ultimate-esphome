@@ -5,7 +5,7 @@
 > [!WARNING]
 > Только SONOFF T5-1C-86, ESP32, 8 МБ. Перед работой проверь маркировку. Замена ПО стирает заводскую память. Не подключай к UART установленный в стене выключатель.
 
-Скачай [TX-Ultimate-V17.exe](https://github.com/BrainDeLook/tx-ultimate-esphome/releases/download/v17.4.0/TX-Ultimate-V17.exe) и SHA256SUMS.txt из релиза. EXE не подписан. Сверь хеш, запустив в папке загрузки PowerShell.
+Скачай [TX-Ultimate-V17.exe](https://github.com/BrainDeLook/tx-ultimate-esphome/releases/download/v17.4.1/TX-Ultimate-V17.exe) и SHA256SUMS.txt из релиза. EXE не подписан. Сверь хеш, запустив в папке загрузки PowerShell.
 
 ~~~powershell
 Get-FileHash .\TX-Ultimate-V17.exe -Algorithm SHA256
