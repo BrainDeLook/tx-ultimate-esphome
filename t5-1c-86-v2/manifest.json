@@ -1,14 +1,14 @@
 {
   "name": "TX Ultimate T5-1C-86",
-  "version": "17.4.1",
+  "version": "17.4.2",
   "builds": [
     {
       "chipFamily": "ESP32",
       "ota": {
-        "path": "https://raw.githubusercontent.com/BrainDeLook/tx-ultimate-esphome/aac11c65dc1a51ea3c8de6d4f5e12543285a315b/t5-1c-86-v2/firmware.ota.bin",
-        "md5": "ac77fefc6b121cc2ba5566481917d629",
-        "summary": "TX Ultimate T5-1C-86, 8 MB, v2 · 17.4.1",
-        "release_url": "https://github.com/BrainDeLook/tx-ultimate-esphome/releases/tag/v17.4.1"
+        "path": "https://raw.githubusercontent.com/BrainDeLook/tx-ultimate-esphome/2e611009dd307c81c2fcf2486cadd7dfe3bad708/t5-1c-86-v2/firmware.ota.bin",
+        "md5": "c09de9c9b0ff29fb4d9b3710a1391c7e",
+        "summary": "TX Ultimate T5-1C-86, 8 MB, v2 · 17.4.2",
+        "release_url": "https://github.com/BrainDeLook/tx-ultimate-esphome/releases/tag/v17.4.2"
       }
     }
   ]
