@@ -13,7 +13,7 @@ esphome:
   name_add_mac_suffix: true
   project:
     name: braindelook.tx_ultimate
-    version: 17.4.1
+    version: 17.4.2
   friendly_name: Sonoff TX Ultimate
   compile_process_limit: 4
   includes:
@@ -21,6 +21,7 @@ esphome:
     - haptics.h
     - panel_map.h
     - ring.h
+    - ota_indicator.h
     - clips.h
     - scenes.h
   on_boot:
@@ -47,6 +48,7 @@ esphome:
                             *id(zone_color), *id(ring_output), id(saved_pixels),
                             *id(edit_profile), *id(edit_area), *id(effect_off), *id(effect_on));
             }
+            if (tx86::consume_update()) tx_ring.ota_confirm(millis());
             id(speech).make_call().set_command(media_player::MEDIA_PLAYER_COMMAND_TURN_ON).perform();
             id(main_light).add_remote_values_callback([previous = id(main_light).remote_values.is_on()]() mutable {
               const bool current = id(main_light).remote_values.is_on();
@@ -231,7 +233,23 @@ update:
 
 ota:
   - platform: http_request
+    on_begin: &ring_begin
+      - lambda: tx_ring.ota_progress(*id(ring_bus), 0);
+    on_progress: &ring_progress
+      - lambda: tx_ring.ota_progress(*id(ring_bus), x);
+    on_end: &ring_end
+      - lambda: |-
+          tx_ring.ota_progress(*id(ring_bus), 100, true);
+          tx86::remember_update();
+    on_error: &ring_cancel
+      - lambda: tx_ring.ota_cancel();
+    on_abort: *ring_cancel
   - platform: esphome
+    on_begin: *ring_begin
+    on_progress: *ring_progress
+    on_end: *ring_end
+    on_error: *ring_cancel
+    on_abort: *ring_cancel
     id: panel_ota
     encryption:
 wifi:
@@ -351,6 +369,18 @@ text_sensor:
     lambda: return tx_ring.snapshot(1);
 
 switch:
+  - platform: template
+    name: "TX Stop Last On"
+    id: stop_last_on
+    icon: mdi:skip-next
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    name: "TX Stop Last Off"
+    id: stop_last_off
+    icon: mdi:skip-next
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
   - platform: template
     name: "Звук жеста · касание"
     id: enable_tap_audio
@@ -1219,7 +1249,8 @@ script:
             lit ? id(hold_on).state : id(hold_off).state,
             lit ? id(fade_on).state : id(fade_off).state,
             lit ? id(intensity_on).state : id(intensity_off).state, false,
-            lit ? id(lead_on).state : id(lead_off).state);
+            lit ? id(lead_on).state : id(lead_off).state,
+            lit ? id(stop_last_on).state : id(stop_last_off).state);
   - id: vibrate
     then:
       - lambda: tx86::haptics.start(1, id(vibration_ms).state, id(power_relay).state, millis(), *id(motor));

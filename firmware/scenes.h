@@ -92,7 +92,7 @@ class Studio {
   }
   unsigned period(unsigned slot) const { return periods[slot]; }
   struct Blend {const Frame *a{}, *b{};float t{};};
-  Blend sample(int i,uint64_t elapsed,unsigned layer=0,unsigned hold=0,unsigned fade=0,bool gesture=false) {
+  Blend sample(int i,uint64_t elapsed,unsigned layer=0,unsigned hold=0,unsigned fade=0,bool gesture=false,bool stop_last=true) {
     if(!periods[i])return {};
     auto &page=cache[layer];
     if(page.id!=i){
@@ -103,7 +103,7 @@ class Studio {
     const auto &s=page.scene;
     if(hold){
       const Frame &last=s.frames[s.count-1];
-      if(last.curve==2 && (fade || !gesture)){
+      if(gesture ? (last.curve==2 && fade) : stop_last){
         // Relay movement ends at hold. Gestures keep their previous timing.
         // Exclude the final still frame from the motion duration.
         const unsigned moving=periods[i]-last.ticks*50;

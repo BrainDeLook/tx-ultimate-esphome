@@ -122,11 +122,12 @@ class Ring {
   void refresh_levels(){dirty_=true;}
   void clock_tick(int minute){
     bool n=prefs[0]&&minute>=0&&(prefs[1]<prefs[2]?minute>=prefs[1]&&minute<prefs[2]:minute>=prefs[1]||minute<prefs[2]);
-    if(n!=night){night=n;dirty_=true;}
+    if(n!=night){night=n;begin_blend(millis());}
   }
   float volume(float v)const{return night?std::min(v,float(prefs[5])):v;}
   void wake(uint32_t now){if(prefs[7]){wake_at=now;waking=true;}}
   void notify(int kind,int rgb,int seconds,int scene){
+    if(mode || transition_.choice || intro_ms_) begin_blend(millis());
     mode=kind;tint=rgb;span=seconds*1000u;since=millis();preset=scene;
     transition_.choice=0;dirty_=true;
   }
@@ -134,8 +135,14 @@ class Ring {
   bool gesture_active(uint32_t stamp) const {
     return transition_.gesture && transition_.choice && stamp-transition_.start < transition_.hold+transition_.fade;
   }
-  void trigger(uint32_t stamp, unsigned choice, unsigned hold, unsigned fade, unsigned level, bool gesture=false, unsigned lead=0) {
-    transition_ = {stamp,choice,hold,fade,studio.gamma[(level*255+50)/100]/255.f,gesture,std::min(lead,std::min(hold,fade))};
+  void trigger(uint32_t stamp, unsigned choice, unsigned hold, unsigned fade, unsigned level, bool gesture=false, unsigned lead=0, bool stop_last=true) {
+    if(choice==PROFILE_FADE && !mode) {
+      intro_ms_=0;
+      std::memcpy(fade_from_,sent_,sizeof(sent_));
+    } else {
+      begin_blend(stamp,choice ? std::min(120u,hold/4) : 120u);
+    }
+    transition_ = {stamp,choice,hold,fade,studio.gamma[(level*255+50)/100]/255.f,gesture,std::min(lead,std::min(hold,fade)),stop_last};
     dirty_ = true;
   }
 
@@ -146,8 +153,40 @@ class Ring {
     const bool returning = preview && active() == unsigned(lit);
     trigger(stamp,PROFILE_FADE,returning ? 250 : duration,0,0);
     preview_return_ = preview ? (returning ? duration : 250) : 0;
-    std::memcpy(fade_from_,sent_,sizeof(sent_));
     waking=false;
+  }
+
+  // HTTP OTA runs synchronously. Flush a short, bounded ramp from the
+  // callback because normal light scheduling is paused during the download.
+  void ota_progress(Light &bus, float percent, bool complete=false) {
+    if(!leds_) return;
+    if(!updating_) {
+      updating_=true;
+      confirming_=false;
+      ota_peak_=night ? std::max(3,int(studio.gamma[(prefs[3]*255+50)/100])) : 64;
+    }
+    const float count=complete ? 28.f : std::clamp(percent*.28f,0.f,27.8f);
+    uint8_t target[28];
+    for(int i=0;i<28;i++)target[(20+i)%28]=uint8_t(ota_peak_*std::clamp(count-i,0.f,1.f)+.5f);
+    const int steps=complete ? 12 : 8;
+    for(int n=steps;n>0;--n){
+      for(int i=0;i<28;i++){
+        auto &p=sent_[i];
+        for(int c=0;c<3;c++)p[c]+=((c==1 ? target[i] : 0)-int(p[c]))/n;
+        (*leds_)[i].set_raw(Color(p[0],p[1],p[2]));
+      }
+      leds_->write_state(&bus);
+      delay(10);
+    }
+  }
+  void ota_cancel() {
+    if(!updating_)return;
+    updating_=false;
+    begin_blend(millis(),350);
+  }
+  void ota_confirm(uint32_t stamp) {
+    confirming_=true;
+    confirm_start_=stamp;
   }
 
   void render(uint32_t stamp, unsigned speed) {
@@ -156,7 +195,27 @@ class Ring {
     phase100 += uint64_t(stamp-previous)*speed;
     previous=stamp;
     const uint64_t now=phase100/100;
-    if (!leds_) return;
+    if (!leds_ || updating_) return;
+    if(confirming_){
+      const uint32_t elapsed=stamp-confirm_start_;
+      if(elapsed<2400){
+        const float pulse=.5f-.5f*cosf((elapsed%1200)*6.2831853f/1200.f);
+        const int peak=night ? std::max(3,int(studio.gamma[(prefs[3]*255+50)/100])) : 64;
+        const uint8_t g=uint8_t(peak*pulse+.5f);
+        if(!sent_once_ || sent_[0][1]!=g){
+          for(int i=0;i<28;i++){
+            sent_[i][0]=sent_[i][2]=0;
+            sent_[i][1]=g;
+            (*leds_)[i].set_raw(Color(0,g,0));
+          }
+          leds_->schedule_show();
+          sent_once_=true;
+        }
+        return;
+      }
+      confirming_=false;
+      begin_blend(stamp,350);
+    }
     float from_weight=0.f;
     unsigned bank=active();
     if (transition_.choice==PROFILE_FADE) {
@@ -194,7 +253,7 @@ class Ring {
     Studio::Blend overlay{};
     float weight=1.f;
     const unsigned age=stamp-since;
-    if(mode && age>=span){mode=0;dirty_=true;}
+    if(mode && age>=span){mode=0;dirty_=true;if(transition_.choice)begin_blend(stamp);}
     if(mode && mode==6 && preset)overlay=studio.sample(preset-1,age,1);
     if (!mode && transition_.choice && transition_.choice!=PROFILE_FADE) {
       auto &tr=transition_;
@@ -202,10 +261,11 @@ class Ring {
       const unsigned slot=tr.choice-1;
       const unsigned period=studio.period(slot);
       if (elapsed>=total || !period) {
+        if(!tr.fade || !period) begin_blend(stamp);
         tr.choice=0;
         dirty_=true; // Repaint even when returning to a static or dark profile.
       } else {
-        overlay=studio.sample(slot,elapsed,1,tr.hold,tr.fade,tr.gesture);
+        overlay=studio.sample(slot,elapsed,1,tr.hold,tr.fade,tr.gesture,tr.stop_last);
         if (overlay.a) waking=false;  // The touch highlight must not cover the transition.
         if (elapsed>fade_start) {
           const float t=float(elapsed-fade_start)/tr.fade;
@@ -214,7 +274,16 @@ class Ring {
       }
     }
     if(waking&&stamp-wake_at>=1500){waking=false;dirty_=true;}
-    if (!dirty_ && fx==0 && !overlay.a && !mode && !waking && transition_.choice!=PROFILE_FADE) return;
+    float incoming=1.f;
+    if(intro_ms_){
+      const unsigned elapsed=stamp-intro_start_;
+      if(elapsed>=intro_ms_) {intro_ms_=0;dirty_=true;}
+      else {
+        const float u=float(elapsed)/intro_ms_;
+        incoming=u*u*(3.f-2.f*u);
+      }
+    }
+    if (!intro_ms_ && !dirty_ && fx==0 && !overlay.a && !mode && !waking && transition_.choice!=PROFILE_FADE) return;
     const float boost=waking?std::min(1.f,std::min((stamp-wake_at)/280.f,(1500-(stamp-wake_at))/700.f)):0.f;
     float progress=mode?float(age)/span:0.f;
     float alpha=mode?std::min(1.f,std::min(age/120.f,(span-age)/350.f)):0.f;
@@ -246,7 +315,7 @@ class Ring {
     for (int i = 0; i < 28; i++) {
       const int a = (i + 28 - shift) % 28;
       const int b = (a + 27) % 28;
-      uint8_t result[3];
+      float rgb[3];
       for (int c = 0; c < 3; ++c) {
         float v = breath * (linear_[a][c] + (linear_[b][c] - linear_[a][c]) * mix);
         if (blend.a) {
@@ -278,21 +347,55 @@ class Ring {
         }
         v*=level;
         if(from_weight>0.f)v+=(fade_from_[i][c]-v)*from_weight;
-        // A fixed fractional intensity must produce a stable LED value.
-        // Small hysteresis only on moving, near-black channels.
-        const int last=sent_[i][c];
-        const bool keep=(fx || overlay.a) && v>0.f && v<10.f && fabsf(v-last)<.62f;
-        result[c]=keep ? last : uint8_t(std::clamp(int(v+.5f),0,255));
-        changed |= last!=result[c];
-        sent_[i][c]=result[c];
+        if(intro_ms_) v=intro_from_[i][c]+(v-intro_from_[i][c])*incoming;
+        rgb[c]=std::clamp(v,0.f,255.f);
       }
-      (*leds_)[i].set_raw(Color(result[0],result[1],result[2]));
+      auto &out=sent_[i];
+      const float peak=std::max({rgb[0],rgb[1],rgb[2]});
+      if(peak>0.f && peak<10.f && (fx || overlay.a || mode || waking || from_weight>0.f)) {
+        // Quantize the envelope once. Independent channel hysteresis can
+        // leave a red or green pixel as a nearly white tail fades out.
+        const int last=last_peak_[i];
+        const int level=fabsf(peak-last)<.62f ? last : int(peak+.5f);
+        const float scale=level/peak;
+        for(float &v:rgb) v*=scale;
+      }
+      // Keep the uncorrected envelope so the hue adjustment cannot
+      // prolong a pixel or change hysteresis on the following frame.
+      last_peak_[i]=uint8_t(std::max({rgb[0],rgb[1],rgb[2]})+.5f);
+      // At the last two warm steps red and green can round to a tie.
+      // Preserve the amber hue, leaving whites and true yellows alone.
+      if(overlay.a && !mode && rgb[0]<=2.f && rgb[1]>=.5f &&
+         rgb[1]<.81f*rgb[0] && rgb[2]<.45f*rgb[0] && rgb[1]>=rgb[0]-.5f){
+        rgb[0]=2.f;
+        rgb[1]=1.f;
+      }
+      for(int c=0;c<3;c++){
+        const auto value=uint8_t(rgb[c]+.5f);
+        changed |= out[c]!=value;
+        out[c]=value;
+      }
+      (*leds_)[i].set_raw(Color(out[0],out[1],out[2]));
     }
     if(changed) leds_->schedule_show();
     sent_once_=true;
   }
 
  private:
+  // Snapshot physical output after all brightness limits. A retrigger
+  // starts from the visible frame, even halfway through another blend.
+  void begin_blend(uint32_t stamp, unsigned duration=120) {
+    std::memcpy(intro_from_,sent_,sizeof(sent_));
+    intro_start_=stamp;
+    intro_ms_=duration;
+    dirty_=true;
+  }
+  bool updating_{}, confirming_{};
+  uint8_t ota_peak_{};
+  uint32_t confirm_start_{};
+  uint32_t intro_start_{};
+  unsigned intro_ms_{};
+  uint8_t intro_from_[28][3]{};
   unsigned active() const { return relay_->remote_values.is_on(); }
   size_t editing() const { return profile_->active_index().value_or(0); }
   template<class F> void selected(F fn) {
@@ -330,13 +433,14 @@ class Ring {
     unsigned choice,hold,fade;
     float gain;
     bool gesture;
-    unsigned lead;
+    unsigned lead; bool stop_last;
   } transition_{};
   Light *relay_{}, *live_{}, *base_[2]{}, *editor_{};
   Selector *profile_{}, *area_{}, *effect_[2]{};
   light::AddressableLight *leds_{};
   uint64_t *slots_{};
   float linear_[28][3]{}, energy_[28]{};
+  uint8_t last_peak_[28]{};
   uint8_t sent_[28][3]{}, fade_from_[28][3]{};
   unsigned preview_return_{};
   bool sent_once_{};
